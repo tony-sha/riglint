@@ -123,4 +123,52 @@ describe('Contradictions analyzer (RL-CON-01)', () => {
 
     expect(analyzeContradictions(inv)).toHaveLength(0);
   });
+
+  it('catches forbid directives containing "not" and sentence-final tool tokens (P1-1 / P1-2 regressions)', () => {
+    const cases: Array<[string, string, string]> = [
+      ['Do not use npm', 'Always use npm', 'pkg-manager'],
+      ['Must not use vitest', 'Always use vitest', 'js-test-runner'],
+      ['Do not use pytest', 'Use pytest', 'py-test-runner'],
+      ['Always use pnpm.', 'Always use npm.', 'pkg-manager'],
+      ['Always use vitest.', 'Always use jest.', 'js-test-runner'],
+      ['Never use npm.', 'Always use npm.', 'pkg-manager'],
+    ];
+
+    for (const [lineA, lineB] of cases) {
+      const inv = makeInventory([
+        makeFile('CLAUDE.md', lineA),
+        makeFile('AGENTS.md', lineB, { agent: 'agents' }),
+      ]);
+      const findings = analyzeContradictions(inv).filter((f) => f.severity === 'error');
+      expect(findings, `${lineA} vs ${lineB}`).toHaveLength(1);
+      expect(findings[0].ruleId).toBe('RL-CON-01');
+    }
+  });
+
+  it('keeps inline negation consistent and ignores config filenames (zero false positives)', () => {
+    const consistent = makeInventory([
+      makeFile('CLAUDE.md', 'Always use pnpm, not npm.'),
+    ]);
+    expect(analyzeContradictions(consistent)).toHaveLength(0);
+
+    // "Always use pnpm, not npm." must emit both require(pnpm) and forbid(npm)
+    const crossFileConflict = makeInventory([
+      makeFile('CLAUDE.md', 'Always use pnpm, not npm.'),
+      makeFile('AGENTS.md', 'Always use npm.', { agent: 'agents' }),
+    ]);
+    const crossErrors = analyzeContradictions(crossFileConflict).filter((f) => f.severity === 'error');
+    expect(crossErrors.length).toBeGreaterThanOrEqual(1);
+    expect(crossErrors.every((f) => f.ruleId === 'RL-CON-01')).toBe(true);
+
+    const consistentNoComma = makeInventory([
+      makeFile('CLAUDE.md', 'Always use pnpm not npm.'),
+    ]);
+    expect(analyzeContradictions(consistentNoComma)).toHaveLength(0);
+
+    const filenames = makeInventory([
+      makeFile('CLAUDE.md', 'Always check vitest.config.ts, pnpm-lock.yaml, and .npmrc before committing.'),
+      makeFile('AGENTS.md', 'Always use jest.', { agent: 'agents' }),
+    ]);
+    expect(analyzeContradictions(filenames)).toHaveLength(0);
+  });
 });

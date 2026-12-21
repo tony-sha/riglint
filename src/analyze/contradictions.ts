@@ -77,13 +77,13 @@ function splitClauses(line: string): string[] {
   // e.g. "Always use pnpm, never use npm" -> ["Always use pnpm", "never use npm"]
   // e.g. "Reply in Chinese; write code comments in English" -> two separate clauses
   return line
-    .split(/(?<=[.!?;。！？；])\s*|[,，；;]+|\s+\b(?:but|instead|whereas|however|and\s+never|and\s+do\s+not|and\s+don['’]t)\b\s+/i)
-    .map((c) => c.trim())
+    .split(/(?<=[。！？；])\s*|(?<=[.!?;])(?:\s+|$)|,(?!\s*(?:not|instead\s+of|rather\s+than)\b)\s*|[，；;]+|\s+\b(?:but|instead(?!\s+of\b)|whereas|however|and\s+never|and\s+do\s+not|and\s+don['’]t)\b\s+/i)
+    .map((c) => c.trim().replace(/[.!?;。！？；]+$/g, '').trim())
     .filter((c) => c.length > 0);
 }
 
 function hasWordToken(text: string, token: string): boolean {
-  const re = new RegExp(`(?<![A-Za-z0-9._-])${token}(?![A-Za-z0-9._-])`, 'i');
+  const re = new RegExp(`(?<![A-Za-z0-9._-])${token}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`, 'i');
   return re.test(text);
 }
 
@@ -113,8 +113,11 @@ function extractDirectivesFromClause(
   const pkgClause = clause.replace(PKG_EXCLUDE_CMDS_RE, ' ');
   const pkgPolarity = detectPolarity(pkgClause);
   if (pkgPolarity) {
-    // Also handle "use pnpm not npm" / "use pnpm instead of npm"
-    const negSplit = /\b(?:instead\s+of|rather\s+than|not)\b/i.exec(pkgClause);
+    // Only split inline negation ("use pnpm not npm" / "use pnpm instead of npm") when polarity === 'require'
+    const negSplit =
+      pkgPolarity === 'require'
+        ? /\b(?:instead\s+of|rather\s+than|not)\b/i.exec(pkgClause)
+        : null;
     const posPart = negSplit ? pkgClause.slice(0, negSplit.index) : pkgClause;
     const negPart = negSplit ? pkgClause.slice(negSplit.index + negSplit[0].length) : '';
     const pkgManagers: readonly string[] = ['pnpm', 'npm', 'yarn', 'bun'];
@@ -131,7 +134,10 @@ function extractDirectivesFromClause(
   // 2. js-test-runner (strictly separate from Python test runners)
   const jsPolarity = detectPolarity(clause);
   if (jsPolarity) {
-    const negSplit = /\b(?:instead\s+of|rather\s+than|not)\b/i.exec(clause);
+    const negSplit =
+      jsPolarity === 'require'
+        ? /\b(?:instead\s+of|rather\s+than|not)\b/i.exec(clause)
+        : null;
     const posPart = negSplit ? clause.slice(0, negSplit.index) : clause;
     const negPart = negSplit ? clause.slice(negSplit.index + negSplit[0].length) : '';
     for (const runner of ['vitest', 'jest', 'mocha'] as const) {
@@ -146,7 +152,10 @@ function extractDirectivesFromClause(
 
   // 3. py-test-runner
   if (jsPolarity) {
-    const negSplit = /\b(?:instead\s+of|rather\s+than|not)\b/i.exec(clause);
+    const negSplit =
+      jsPolarity === 'require'
+        ? /\b(?:instead\s+of|rather\s+than|not)\b/i.exec(clause)
+        : null;
     const posPart = negSplit ? clause.slice(0, negSplit.index) : clause;
     const negPart = negSplit ? clause.slice(negSplit.index + negSplit[0].length) : '';
     for (const runner of ['pytest', 'unittest'] as const) {

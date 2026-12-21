@@ -7,6 +7,7 @@ import {
   parseFrontmatter,
   redactReport,
   renderHtmlReport,
+  scrubUrlOriginPath,
   sha256Hex,
   shortHash,
   type InstructionFile,
@@ -249,15 +250,7 @@ function applyVirtualFilesToInventory(state: PlaygroundState): {
         const rawCmd = typeof cfg.command === 'string' ? cfg.command : null;
         const cmdBase = rawCmd ? rawCmd.replace(/\\/g, '/').split('/').pop() ?? null : null;
         const rawUrl = typeof cfg.url === 'string' ? cfg.url : null;
-        let urlOriginPath: string | null = null;
-        if (rawUrl) {
-          try {
-            const u = new URL(rawUrl);
-            urlOriginPath = `${u.protocol}//${u.host}${u.pathname}`;
-          } catch {
-            urlOriginPath = null;
-          }
-        }
+        const urlOriginPath = rawUrl ? scrubUrlOriginPath(rawUrl) : null;
         const transportVal = cfg.transport ?? cfg.type;
         const transport: McpServerRecord['transport'] =
           transportVal === 'http' || transportVal === 'sse' || transportVal === 'stdio'
