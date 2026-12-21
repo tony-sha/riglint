@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Node ${{ matrix.node-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20, 22]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify lockfile uses registry.npmjs.org exclusively
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const lock = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
+            const bad = [];
+            for (const [k, v] of Object.entries(lock.packages || {})) {
+              if (v.resolved && !v.resolved.startsWith('https://registry.npmjs.org/')) {
+                bad.push(k + ': ' + v.resolved);
+              }
+            }
+            if (bad.length > 0) {
+              console.error('Non-npmjs resolved URLs found:\n' + bad.join('\n'));
+              process.exit(1);
+            }
+            console.log('Lockfile registry check passed.');
+          "
+
+      - name: Verify server.json matches package.json
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const srv = JSON.parse(fs.readFileSync('server.json', 'utf8'));
+            if (srv.version !== pkg.version) {
+              console.error('Version mismatch: server.json=' + srv.version + ' package.json=' + pkg.version);
+              process.exit(1);
+            }
+            if (srv.name !== pkg.mcpName) {
+              console.error('Name mismatch: server.json=' + srv.name + ' package.json.mcpName=' + pkg.mcpName);
+              process.exit(1);
+            }
+            const npmPkg = (srv.packages || []).find((p) => p.registryType === 'npm');
+            if (!npmPkg || npmPkg.version !== pkg.version || npmPkg.identifier !== pkg.name) {
+              console.error('server.json npm package entry mismatch');
+              process.exit(1);
+            }
+            console.log('server.json sync check passed:', srv.name, srv.version);
+          "
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Typecheck core (browser-safe boundary)
+        run: npm run typecheck:core
+
+      - name: Typecheck site
+        run: npm run typecheck:site
+
+      - name: Build
+        run: npm run build
+
+      - name: Build site
+        run: npm run build:site
+
+      - name: Run tests
+        run: npm test

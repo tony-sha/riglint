@@ -1,0 +1,73 @@
+import type { RigInventory } from './inventory.js';
+import type { CollisionPair, DriftMatrixRow, Finding, PillarId, RuleId, Severity } from './findings.js';
+
+export interface ContextTaxBreakdown {
+  globalInstructionsTokens: number;
+  projectInstructionsTokens: number;
+  skillMetadataTokens: number;       // deduplicated across identical symlinked skill dirs
+  measuredStartupTokens: number;     // global + project + skillMetadata
+  estimatedMcpTokens: number;        // enabled MCP servers * mcpTokensPerServer (tagged estimated)
+  enabledMcpCount: number;
+  disabledMcpCount: number;
+  totalEstimatedStartupTokens: number; // measuredStartupTokens + estimatedMcpTokens
+  conditionalTokens: number;
+  onDemandSkillBodyTokens: number;
+  pctOf128k: number;                 // rounded to 1 decimal
+  pctOf200k: number;                 // rounded to 1 decimal
+  estCostPer1000TurnsUncachedUsd: number; // at $3/MTok reference rate
+  estCostPer1000TurnsCachedUsd: number;   // at $0.30/MTok reference rate
+  mcpTokensPerServerAssumption: number;   // default 1800
+}
+
+export interface ScoreBreakdown {
+  total: number;
+  grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  pillars: Record<
+    PillarId,
+    {
+      score: number;
+      max: 25;
+      deductions: number;
+    }
+  >;
+}
+
+export interface DietPlanItem {
+  rank: number;
+  ruleId: RuleId;
+  title: string;
+  action: string;
+  startupTokensSaved: number;
+  onDemandTokensSaved: number;
+  severity: Severity;
+  targetPaths: string[];
+}
+
+export interface RigLintReport {
+  schemaVersion: '1.0';
+  toolVersion: string;
+  generatedAt: string | null;
+  redacted: boolean;
+  mode: RigInventory['mode'];
+  summary: {
+    instructionFiles: number;
+    skills: number;
+    uniqueSkills: number;
+    mcpServers: number;
+    enabledMcpServers: number;
+    errors: number;
+    warnings: number;
+    infos: number;
+  };
+  score: ScoreBreakdown;
+  contextTax: ContextTaxBreakdown;
+  findings: Finding[];
+  collisions: CollisionPair[];
+  driftMatrix: DriftMatrixRow[];
+  dietPlan: DietPlanItem[];
+  scanMeta: {
+    scanTruncated: boolean;
+    skippedSymlinkEscapes: number;
+    skippedTooLarge: string[];
+  };
+}

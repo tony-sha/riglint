@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.tony-sha/riglint",
+  "description": "Zero-dependency static auditor for AI coding agent rigs: Context Tax, Skill trigger collisions, rule contradictions, dead references, and cross-agent drift.",
+  "repository": {
+    "url": "https://github.com/tony-sha/riglint",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "riglint",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}
