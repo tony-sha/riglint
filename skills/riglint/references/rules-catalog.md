@@ -68,22 +68,24 @@ riglint mcp [--output-dir <dir>]
 
 | Flag | Purpose |
 | :--- | :--- |
-| `--project-only` | Scan only the current repository (skip global agent roots). |
+| `--project-only` / `--no-global` | Scan only the current repository (skip global agent roots). |
 | `--global-only` | Scan only global user-level configs and skills. |
 | `--html <path>` | Write self-contained, CSP-locked editorial HTML report (always redacted). |
-| `--markdown <path>` | Write GitHub-ready Markdown summary (always redacted). |
-| `--sarif <path>` | Write SARIF 2.1.0 report with all 18 rules (always redacted). |
+| `--markdown` | Emit GitHub-ready Markdown summary to stdout (always redacted). |
+| `--sarif` / `--sarif-out <path>` | Emit SARIF 2.1.0 report with all 18 rules to stdout or file (always redacted). |
 | `--json` / `--json-out <path>` | Emit redacted JSON report to stdout or file. |
-| `--fail-on <error\|warn\|info>` | Return non-zero exit code in CI when matching findings exist. |
+| `--strict` / `--fail-on <error\|warn>` | Exit `2` in CI when matching findings exist. |
+| `--min-score <0-100>` | Exit `2` when total score is below threshold. |
+| `--max-startup-tokens <n>` | Override `RL-TAX-01` startup token warn threshold. |
+| `--deterministic` | Omit wall-clock timestamp for byte-identical output. |
 | `--no-color` | Disable ANSI colors in terminal output. |
-| `--verbose` | Print full finding messages, evidence, and suggestions. |
 | `--no-redact` | Permitted only for local terminal display; hard-rejected on exports and MCP. |
 
 ## GitHub Actions SARIF Recipe
 
 ```yaml
 - name: Audit agent rig with riglint
-  run: npx riglint audit --project-only --sarif riglint.sarif --fail-on error
+  run: npx riglint --project-only --sarif-out riglint.sarif --strict --deterministic
 - name: Upload SARIF
   if: always()
   uses: github/codeql-action/upload-sarif@v3

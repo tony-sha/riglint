@@ -27,10 +27,10 @@ Zero-dependency, read-only static auditor for AI coding agent instruction files,
    ```
 3. **Export Formats** for review, sharing, or CI gates:
    ```bash
-   npx riglint audit --html report.html
-   npx riglint audit --markdown summary.md
-   npx riglint audit --sarif riglint.sarif --fail-on error
-   npx riglint audit --json
+   npx riglint --html report.html
+   npx riglint --markdown > summary.md
+   npx riglint --sarif-out riglint.sarif --strict
+   npx riglint --json
    ```
 4. **Act on the Ranked Diet Plan**:
    - Fix `error` findings first: broken frontmatter (`RL-SKL-01`), contradictory policies (`RL-CON-01`), and severe trigger collisions (`RL-COL-01`).

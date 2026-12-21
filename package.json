@@ -68,7 +68,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "typecheck:core": "tsc -p tsconfig.core.json --noEmit",
     "typecheck:site": "tsc -p tsconfig.site.json --noEmit",
-    "build": "node -e \"import('node:fs').then((fs)=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc -p tsconfig.json",
+    "build": "node -e \"import('node:fs').then((fs)=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc -p tsconfig.json && node -e \"import('node:fs').then((fs)=>fs.chmodSync('dist/cli/index.js',0o755))\"",
     "build:site": "node scripts/build-site.mjs",
     "build:assets": "node scripts/build-assets.mjs",
     "test": "vitest run",
