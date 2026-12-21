@@ -1,0 +1,419 @@
+import { RULE_METADATA } from '../types/index.js';
+import type { AgentId, AssetScope, DriftMatrixRow, Finding, McpServerRecord, RigInventory, SkillRecord } from '../types/index.js';
+import { shortHash } from '../utils/index.js';
+
+const MAX_MESSAGE_LEN = 320;
+const MAX_EVIDENCE_LEN = 240;
+
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const IGNORED_META_FILES = new Set<string>(['readme.md', 'license', '.gitkeep', '__init__.py', '.ds_store']);
+
+const AGENT_PRIORITY: Readonly<Record<AgentId, number>> = Object.freeze({
+  claude: 0,
+  codex: 1,
+  agents: 2,
+  cursor: 3,
+  gemini: 4,
+  pi: 5,
+  windsurf: 6,
+  opencode: 7,
+  copilot: 8,
+});
+
+function cmpStr(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function clip(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  if (maxLen <= 1) return text.slice(0, maxLen);
+  return text.slice(0, maxLen - 1) + '…';
+}
+
+function basename(posixPath: string): string {
+  const idx = posixPath.lastIndexOf('/');
+  return idx >= 0 ? posixPath.slice(idx + 1) : posixPath;
+}
+
+function skillRealpathKey(skill: SkillRecord): string {
+  return skill.canonicalRealpathHash || `${skill.scope}:${skill.agent}:${skill.skillDirPath}`;
+}
+
+function totalBundleBytes(skill: SkillRecord): number {
+  let total = 0;
+  for (const f of skill.bundleFiles) {
+    total += f.bytes;
+  }
+  return total;
+}
+
+function computeDifferingFiles(copies: readonly SkillRecord[]): string[] {
+  const allPaths = new Set<string>();
+  const fileMaps = copies.map((skill) => {
+    const map = new Map<string, string>();
+    for (const bf of skill.bundleFiles) {
+      allPaths.add(bf.relPath);
+      map.set(bf.relPath, bf.hash);
+    }
+    return map;
+  });
+
+  const differing: string[] = [];
+  for (const relPath of Array.from(allPaths).sort(cmpStr)) {
+    const firstHash = fileMaps[0].get(relPath);
+    let same = true;
+    for (let i = 1; i < fileMaps.length; i++) {
+      if (fileMaps[i].get(relPath) !== firstHash) {
+        same = false;
+        break;
+      }
+    }
+    if (!same) differing.push(relPath);
+  }
+  return differing;
+}
+
+export function analyzeSkillsAndDrift(inventory: RigInventory): {
+  driftMatrix: DriftMatrixRow[];
+  findings: Finding[];
+} {
+  const findings: Finding[] = [];
+  const driftMatrix: DriftMatrixRow[] = [];
+
+  const sortedSkills = [...inventory.skills].sort(
+    (a, b) => cmpStr(a.scope, b.scope) || cmpStr(a.agent, b.agent) || cmpStr(a.path, b.path),
+  );
+
+  // Deduplicate by canonicalRealpathHash for single-skill structural rules (RL-SKL-01..03)
+  const seenRealpath = new Set<string>();
+  const seenDirMismatch = new Set<string>();
+
+  for (const skill of sortedSkills) {
+    const rpKey = skillRealpathKey(skill);
+    const label = skill.name || skill.dirName;
+
+    // RL-SKL-04: dirName !== frontmatter name (check per unique skillDirPath + name)
+    if (skill.name && skill.dirName && skill.dirName !== skill.name) {
+      const dmKey = `${rpKey}:${skill.dirName}:${skill.name}`;
+      if (!seenDirMismatch.has(dmKey)) {
+        seenDirMismatch.add(dmKey);
+        const meta = RULE_METADATA['RL-SKL-04'];
+        findings.push({
+          id: shortHash(`RL-SKL-04:${skill.path}:${skill.dirName}:${skill.name}`),
+          ruleId: 'RL-SKL-04',
+          pillar: meta.pillar,
+          severity: 'info',
+          title: meta.title,
+          message: clip(
+            `Skill directory "${skill.dirName}" does not match frontmatter name "${skill.name}".`,
+            MAX_MESSAGE_LEN,
+          ),
+          locations: [{ path: skill.path, line: 1 }],
+          evidence: clip(`dirName=${skill.dirName}, name=${skill.name}`, MAX_EVIDENCE_LEN),
+          suggestion: meta.remediationSummary,
+          estimatedStartupTokensSaved: 0,
+          estimatedOnDemandTokensSaved: 0,
+        });
+      }
+    }
+
+    if (seenRealpath.has(rpKey)) continue;
+    seenRealpath.add(rpKey);
+
+    // RL-SKL-01: frontmatter missing / invalid / empty name or description / slug check
+    const fmIssues: string[] = [];
+    if (!skill.hasFrontmatter) {
+      fmIssues.push('missing YAML frontmatter');
+    } else if (!skill.frontmatterValid) {
+      fmIssues.push('invalid YAML frontmatter');
+    } else {
+      if (!skill.name || !skill.name.trim()) fmIssues.push('missing required "name" field');
+      else if (!SLUG_RE.test(skill.name.trim())) {
+        fmIssues.push(`invalid name slug "${skill.name}" (expected lowercase kebab-case)`);
+      }
+      if (!skill.description || !skill.description.trim()) {
+        fmIssues.push('missing required "description" field');
+      }
+    }
+    if (fmIssues.length > 0) {
+      const meta = RULE_METADATA['RL-SKL-01'];
+      findings.push({
+        id: shortHash(`RL-SKL-01:${skill.path}:${fmIssues.join('|')}`),
+        ruleId: 'RL-SKL-01',
+        pillar: meta.pillar,
+        severity: 'error',
+        title: meta.title,
+        message: clip(`Skill "${label}" has invalid SKILL.md frontmatter: ${fmIssues.join('; ')}.`, MAX_MESSAGE_LEN),
+        locations: [{ path: skill.path, line: 1 }],
+        evidence: clip(fmIssues.join('; '), MAX_EVIDENCE_LEN),
+        suggestion: meta.remediationSummary,
+        estimatedStartupTokensSaved: 0,
+        estimatedOnDemandTokensSaved: 0,
+      });
+    }
+
+    // RL-SKL-02: monolithic SKILL.md (>300 lines or >3500 tokens without references/)
+    if (!skill.hasReferences && (skill.bodyLineCount > 300 || skill.bodyTokens > 3500)) {
+      const meta = RULE_METADATA['RL-SKL-02'];
+      findings.push({
+        id: shortHash(`RL-SKL-02:${skill.path}`),
+        ruleId: 'RL-SKL-02',
+        pillar: meta.pillar,
+        severity: 'warn',
+        title: meta.title,
+        message: clip(
+          `Skill "${label}" body is monolithic (${skill.bodyLineCount} lines, ~${skill.bodyTokens} tokens) with no references/ directory for progressive disclosure.`,
+          MAX_MESSAGE_LEN,
+        ),
+        locations: [{ path: skill.path, line: 1, endLine: Math.max(1, skill.bodyLineCount) }],
+        evidence: clip(`${skill.bodyLineCount} lines, ${skill.bodyTokens} tokens, hasReferences=false`, MAX_EVIDENCE_LEN),
+        suggestion: meta.remediationSummary,
+        estimatedStartupTokensSaved: 0,
+        estimatedOnDemandTokensSaved: Math.max(0, skill.bodyTokens - 1500),
+      });
+    }
+
+    // RL-SKL-03: orphan files in references/ or scripts/
+    const body = skill.bodyContent || '';
+    for (const bf of skill.bundleFiles) {
+      const isRefOrScript =
+        bf.kind === 'reference' ||
+        bf.kind === 'script' ||
+        bf.relPath.startsWith('references/') ||
+        bf.relPath.startsWith('scripts/');
+      if (!isRefOrScript) continue;
+      const base = basename(bf.relPath);
+      if (IGNORED_META_FILES.has(base.toLowerCase())) continue;
+
+      const referenced = body.includes(bf.relPath) || (base.length > 0 && body.includes(base));
+      if (!referenced) {
+        const meta = RULE_METADATA['RL-SKL-03'];
+        findings.push({
+          id: shortHash(`RL-SKL-03:${skill.path}:${bf.relPath}`),
+          ruleId: 'RL-SKL-03',
+          pillar: meta.pillar,
+          severity: 'info',
+          title: meta.title,
+          message: clip(
+            `Bundled file "${bf.relPath}" inside skill "${label}" is not referenced in SKILL.md.`,
+            MAX_MESSAGE_LEN,
+          ),
+          locations: [{ path: `${skill.skillDirPath}/${bf.relPath}` }],
+          evidence: clip(`unreferenced: ${bf.relPath}`, MAX_EVIDENCE_LEN),
+          suggestion: meta.remediationSummary,
+          estimatedStartupTokensSaved: 0,
+          estimatedOnDemandTokensSaved: 0,
+        });
+      }
+    }
+  }
+
+  // DriftMatrix + RL-DRF-01: group skills by (scope, name)
+  const driftGroups = new Map<string, { scope: AssetScope; skillName: string; records: SkillRecord[] }>();
+  for (const skill of sortedSkills) {
+    const skillName = (skill.name || '').trim();
+    if (!skillName) continue;
+    const key = `${skill.scope}\0${skillName}`;
+    let group = driftGroups.get(key);
+    if (!group) {
+      group = { scope: skill.scope, skillName, records: [] };
+      driftGroups.set(key, group);
+    }
+    group.records.push(skill);
+  }
+
+  const sortedDriftKeys = Array.from(driftGroups.keys()).sort((a, b) => {
+    const ga = driftGroups.get(a)!;
+    const gb = driftGroups.get(b)!;
+    return cmpStr(ga.scope, gb.scope) || cmpStr(ga.skillName, gb.skillName);
+  });
+
+  for (const key of sortedDriftKeys) {
+    const { scope, skillName, records } = driftGroups.get(key)!;
+    // Choose deterministic representative per agent
+    const byAgent = new Map<AgentId, SkillRecord>();
+    for (const rec of records) {
+      if (!byAgent.has(rec.agent)) {
+        byAgent.set(rec.agent, rec);
+      }
+    }
+    const agentList = Array.from(byAgent.keys()).sort(
+      (a, b) => (AGENT_PRIORITY[a] ?? 99) - (AGENT_PRIORITY[b] ?? 99) || cmpStr(a, b),
+    );
+    const agentRecords = agentList.map((a) => byAgent.get(a)!);
+
+    // Deduplicate identical canonicalRealpathHash symlinks before drift comparison
+    const uniqueRealpathRecords: SkillRecord[] = [];
+    const seenGroupRp = new Set<string>();
+    for (const rec of agentRecords) {
+      const rp = skillRealpathKey(rec);
+      if (seenGroupRp.has(rp)) continue;
+      seenGroupRp.add(rp);
+      uniqueRealpathRecords.push(rec);
+    }
+
+    const hashCounts = new Map<string, number>();
+    for (const rec of uniqueRealpathRecords) {
+      hashCounts.set(rec.contentHash, (hashCounts.get(rec.contentHash) ?? 0) + 1);
+    }
+    const uniqueHashes = Array.from(hashCounts.keys());
+
+    let status: DriftMatrixRow['status'];
+    let differingFiles: string[] = [];
+    if (agentRecords.length <= 1) {
+      status = 'single-agent';
+    } else if (uniqueHashes.length <= 1) {
+      status = 'synced';
+    } else {
+      status = 'drifted';
+      differingFiles = computeDifferingFiles(uniqueRealpathRecords);
+    }
+
+    // Majority hash (only unambiguous when a hash has strictly more copies than every other)
+    let majorityHash: string | null = null;
+    if (status === 'drifted') {
+      const sortedCounts = Array.from(hashCounts.entries()).sort((a, b) => b[1] - a[1]);
+      if (sortedCounts.length >= 2 && sortedCounts[0][1] > sortedCounts[1][1]) {
+        majorityHash = sortedCounts[0][0];
+      }
+    }
+
+    const agents: DriftMatrixRow['agents'] = {};
+    for (const rec of agentRecords) {
+      let agentStatus: 'synced' | 'drifted' | 'symlink';
+      if (rec.viaSymlink && status !== 'drifted') {
+        agentStatus = 'symlink';
+      } else if (status === 'drifted') {
+        if (rec.viaSymlink && majorityHash !== null && rec.contentHash === majorityHash) {
+          agentStatus = 'symlink';
+        } else if (majorityHash !== null && rec.contentHash === majorityHash) {
+          agentStatus = 'synced';
+        } else {
+          agentStatus = 'drifted';
+        }
+      } else {
+        agentStatus = 'synced';
+      }
+
+      agents[rec.agent] = {
+        status: agentStatus,
+        hashShort: rec.contentHash.slice(0, 8),
+        bytes: totalBundleBytes(rec),
+        path: rec.path,
+      };
+    }
+
+    driftMatrix.push({
+      skillName,
+      scope,
+      status,
+      agents,
+      differingFiles,
+    });
+
+    if (status === 'drifted') {
+      const meta = RULE_METADATA['RL-DRF-01'];
+      const agentSummary = agentRecords
+        .map((r) => `${r.agent}(${r.contentHash.slice(0, 8)})`)
+        .join(', ');
+      const diffNote =
+        differingFiles.length > 0 ? ` Differing files: ${differingFiles.slice(0, 4).join(', ')}.` : '';
+      findings.push({
+        id: shortHash(`RL-DRF-01:${scope}:${skillName}`),
+        ruleId: 'RL-DRF-01',
+        pillar: meta.pillar,
+        severity: 'warn',
+        title: meta.title,
+        message: clip(
+          `Skill "${skillName}" (${scope}) has drifted across ${uniqueRealpathRecords.length} distinct copies: ${agentSummary}.${diffNote}`,
+          MAX_MESSAGE_LEN,
+        ),
+        locations: agentRecords.map((r) => ({ path: r.path, line: 1 })),
+        evidence: clip(
+          differingFiles.length > 0 ? `diff=[${differingFiles.join(', ')}]` : agentSummary,
+          MAX_EVIDENCE_LEN,
+        ),
+        suggestion: meta.remediationSummary,
+        estimatedStartupTokensSaved: 0,
+        estimatedOnDemandTokensSaved: 0,
+      });
+    }
+  }
+
+  // RL-DRF-02: 1 grouped info summary finding when activeGlobalSkillRoots.length >= 2
+  const activeGlobalRoots = [...new Set(inventory.activeGlobalSkillRoots)].sort(cmpStr);
+  if (activeGlobalRoots.length >= 2) {
+    const meta = RULE_METADATA['RL-DRF-02'];
+    const globalRootPaths = Array.from(
+      new Set(inventory.skills.filter((s) => s.scope === 'global').map((s) => {
+        const idx = s.skillDirPath.lastIndexOf('/');
+        return idx > 0 ? s.skillDirPath.slice(0, idx) : s.skillDirPath;
+      })),
+    ).sort(cmpStr);
+    const locations =
+      globalRootPaths.length > 0
+        ? globalRootPaths.map((p) => ({ path: p }))
+        : activeGlobalRoots.map((a) => ({ path: `(${a} global skills)` }));
+
+    findings.push({
+      id: shortHash(`RL-DRF-02:global:${activeGlobalRoots.join(',')}`),
+      ruleId: 'RL-DRF-02',
+      pillar: meta.pillar,
+      severity: 'info',
+      title: meta.title,
+      message: clip(
+        `${activeGlobalRoots.length} global skill roots are active simultaneously (${activeGlobalRoots.join(', ')}). Consolidate into one canonical directory and symlink other agent roots to prevent drift.`,
+        MAX_MESSAGE_LEN,
+      ),
+      locations,
+      evidence: clip(`activeGlobalSkillRoots=[${activeGlobalRoots.join(', ')}]`, MAX_EVIDENCE_LEN),
+      suggestion: meta.remediationSummary,
+      estimatedStartupTokensSaved: 0,
+      estimatedOnDemandTokensSaved: 0,
+    });
+  }
+
+  // RL-DRF-03: duplicate / divergent MCP server name across config files (honest savings = 0)
+  const mcpGroups = new Map<string, McpServerRecord[]>();
+  for (const mcp of inventory.mcpServers) {
+    let list = mcpGroups.get(mcp.name);
+    if (!list) {
+      list = [];
+      mcpGroups.set(mcp.name, list);
+    }
+    list.push(mcp);
+  }
+
+  for (const name of Array.from(mcpGroups.keys()).sort(cmpStr)) {
+    const entries = [...mcpGroups.get(name)!].sort(
+      (a, b) => cmpStr(a.scope, b.scope) || cmpStr(a.agent, b.agent) || cmpStr(a.sourceFile, b.sourceFile),
+    );
+    const distinctFiles = Array.from(new Set(entries.map((e) => e.sourceFile))).sort(cmpStr);
+    const distinctHashes = new Set(entries.map((e) => e.configHash));
+    if (distinctFiles.length < 2 && distinctHashes.size < 2) continue;
+
+    const meta = RULE_METADATA['RL-DRF-03'];
+    const kind = distinctHashes.size > 1 ? 'divergent definitions' : 'duplicate declarations';
+    findings.push({
+      id: shortHash(`RL-DRF-03:${name}:${distinctFiles.join('|')}`),
+      ruleId: 'RL-DRF-03',
+      pillar: meta.pillar,
+      severity: 'warn',
+      title: meta.title,
+      message: clip(
+        `MCP server "${name}" has ${kind} across ${distinctFiles.length} config file(s): ${distinctFiles.join(', ')}.`,
+        MAX_MESSAGE_LEN,
+      ),
+      locations: distinctFiles.map((p) => ({ path: p })),
+      evidence: clip(
+        entries.map((e) => `${e.agent}:${e.scope}(${e.configHash.slice(0, 8)})`).join(', '),
+        MAX_EVIDENCE_LEN,
+      ),
+      suggestion: meta.remediationSummary,
+      estimatedStartupTokensSaved: 0,
+      estimatedOnDemandTokensSaved: 0,
+    });
+  }
+
+  return { driftMatrix, findings };
+}
