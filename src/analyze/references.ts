@@ -1,0 +1,346 @@
+import { RULE_METADATA } from '../types/index.js';
+import type { Finding, RigInventory } from '../types/index.js';
+import { scanMarkdown, shortHash } from '../utils/index.js';
+
+const MAX_MESSAGE_LEN = 320;
+const MAX_EVIDENCE_LEN = 240;
+
+const EXTERNAL_SCHEME_RE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)/;
+const PLACEHOLDER_TOKENS = [
+  'foo', 'bar', 'baz', 'example', 'sample', 'my-', 'your-', 'my_', 'your_',
+  'path/to/', 'yyyy', 'xxx', 'placeholder', '...',
+];
+const PATH_EXT_RE = /\.(?:[cm]?[jt]sx?|json|md|mdx|ya?ml|toml|py|go|rs|sh|zsh|bash|css|scss|html?|svg|png|jpe?g|webp|sql|txt|xml|ini|conf|cfg|graphql|proto|lock)$/i;
+const MIME_TYPE_RE = /^(?:application|text|image|audio|video|font|multipart)\/[a-z0-9.+-]+$/i;
+const CMD_PREFIX_RE = /^(?:npm|pnpm|yarn|bun|git|node|python3?|pip|uv|cargo|go|docker|kubectl|curl|wget|cd|ls|rm|cp|mv|mkdir|cat|echo|export)\s+/i;
+
+const YARN_BUILTINS = new Set<string>([
+  'install', 'add', 'remove', 'up', 'upgrade', 'init', 'login', 'logout', 'publish', 'pack',
+  'link', 'unlink', 'list', 'info', 'why', 'outdated', 'audit', 'cache', 'config', 'version',
+  'workspace', 'workspaces', 'dlx', 'exec', 'node', 'create', 'set', 'patch', 'explain',
+  'constraints', 'dedupe', 'rebuild', 'run', 'global', 'bin', 'dir', 'help', 'unplug', 'stage',
+]);
+
+const RUN_SCRIPT_RE = /\b(npm|pnpm|yarn)\s+run\s+([A-Za-z0-9:._@/-]+)/g;
+const MONOREPO_FLAG_RE = /(?:--filter\b|-F\b|--workspace\b|--workspaces\b|-w\b|--prefix\b|-C\b|--dir\b|\bcd\s+[^\s;&|]+\s*&&)/;
+
+function cmpStr(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function clip(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  if (maxLen <= 1) return text.slice(0, maxLen);
+  return text.slice(0, maxLen - 1) + '…';
+}
+
+function stripTrailingSlash(p: string): string {
+  return p.length > 1 ? p.replace(/\/+$/, '') : p;
+}
+
+function safeDecodeUri(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function normalizePosix(rawPath: string): string {
+  const parts = rawPath.replace(/\\/g, '/').split('/');
+  const out: string[] = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (out.length === 0) return '..'; // escapes root
+      out.pop();
+    } else {
+      out.push(part);
+    }
+  }
+  return out.join('/');
+}
+
+function stripQueryAndAnchor(target: string): string {
+  const hashIdx = target.indexOf('#');
+  const withoutHash = hashIdx >= 0 ? target.slice(0, hashIdx) : target;
+  const queryIdx = withoutHash.indexOf('?');
+  return queryIdx >= 0 ? withoutHash.slice(0, queryIdx) : withoutHash;
+}
+
+function isPlaceholderOrNonPath(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('#') || trimmed.startsWith('?') || trimmed.startsWith('~') || trimmed.startsWith('/')) {
+    return true;
+  }
+  if (EXTERNAL_SCHEME_RE.test(trimmed)) return true;
+  if (/[*?<>{}$[\]]/.test(trimmed)) return true;
+  if (trimmed.startsWith('@')) return true; // scoped npm pkg or decorator
+  if (MIME_TYPE_RE.test(trimmed)) return true;
+
+  const low = trimmed.toLowerCase();
+  for (const token of PLACEHOLDER_TOKENS) {
+    if (low.includes(token)) return true;
+  }
+  return false;
+}
+
+function isIgnoredByPrefix(relPath: string, ignoredPrefixes: readonly string[]): boolean {
+  const clean = stripTrailingSlash(normalizePosix(relPath));
+  if (!clean || clean === '..') return false;
+  const withSlash = clean + '/';
+  for (const rawPrefix of ignoredPrefixes) {
+    const p = stripTrailingSlash(rawPrefix.replace(/\\/g, '/').replace(/^\.\//, ''));
+    if (!p) continue;
+    if (clean === p || withSlash.startsWith(p + '/')) return true;
+  }
+  return false;
+}
+
+function buildExistingPathSet(paths: readonly string[]): Set<string> {
+  const set = new Set<string>();
+  for (const raw of paths) {
+    const norm = stripTrailingSlash(normalizePosix(raw));
+    if (!norm || norm === '..') continue;
+    set.add(norm);
+    // Add all parent directories implicitly
+    let idx = norm.lastIndexOf('/');
+    while (idx > 0) {
+      const parent = norm.slice(0, idx);
+      if (set.has(parent)) break;
+      set.add(parent);
+      idx = parent.lastIndexOf('/');
+    }
+  }
+  return set;
+}
+
+function looksLikeBareRelativePath(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed || trimmed.length > 160) return false;
+  if (/\s/.test(trimmed)) return false;
+  if (CMD_PREFIX_RE.test(trimmed)) return false;
+  if (/[=:|"'()`]/.test(trimmed)) return false;
+  if (!trimmed.includes('/')) return false;
+  if (isPlaceholderOrNonPath(trimmed)) return false;
+
+  const clean = stripTrailingSlash(trimmed);
+  if (!clean) return false;
+  if (trimmed.startsWith('./') || trimmed.endsWith('/') || PATH_EXT_RE.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
+function resolveRefTarget(
+  rawTarget: string,
+  baseDir: string,
+  existingSet: Set<string>,
+  ignoredPrefixes: readonly string[],
+  allowRootFallback: boolean,
+): { dead: boolean; resolved: string } {
+  const decoded = safeDecodeUri(stripQueryAndAnchor(rawTarget.trim()));
+  if (isPlaceholderOrNonPath(decoded)) return { dead: false, resolved: decoded };
+
+  const joined = baseDir ? `${baseDir}/${decoded}` : decoded;
+  const relNorm = stripTrailingSlash(normalizePosix(joined));
+  if (relNorm === '..' || !relNorm) return { dead: false, resolved: decoded };
+
+  if (isIgnoredByPrefix(relNorm, ignoredPrefixes)) return { dead: false, resolved: relNorm };
+  if (existingSet.has(relNorm)) return { dead: false, resolved: relNorm };
+
+  if (allowRootFallback && baseDir) {
+    const rootNorm = stripTrailingSlash(normalizePosix(decoded));
+    if (rootNorm && rootNorm !== '..') {
+      if (isIgnoredByPrefix(rootNorm, ignoredPrefixes)) return { dead: false, resolved: rootNorm };
+      if (existingSet.has(rootNorm)) return { dead: false, resolved: rootNorm };
+    }
+  }
+
+  return { dead: true, resolved: relNorm };
+}
+
+function extractMissingScriptsFromLine(
+  lineText: string,
+  scriptSet: Set<string>,
+): Array<{ cmd: string; script: string }> {
+  const trimmed = lineText.trim();
+  if (!trimmed || trimmed.startsWith('#')) return [];
+  if (MONOREPO_FLAG_RE.test(trimmed)) return [];
+
+  const missing: Array<{ cmd: string; script: string }> = [];
+  RUN_SCRIPT_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = RUN_SCRIPT_RE.exec(trimmed)) !== null) {
+    const manager = match[1].toLowerCase();
+    const scriptName = match[2];
+    if (!scriptName) continue;
+    // Skip flags or placeholders
+    if (scriptName.startsWith('-')) continue;
+    if (/[<>{}$*[\]]/.test(scriptName)) continue;
+    const low = scriptName.toLowerCase();
+    if (PLACEHOLDER_TOKENS.some((p) => low.includes(p))) continue;
+    if (manager === 'yarn' && YARN_BUILTINS.has(low)) continue;
+    if (!scriptSet.has(scriptName)) {
+      missing.push({ cmd: `${manager} run ${scriptName}`, script: scriptName });
+    }
+  }
+  return missing;
+}
+
+export function analyzeReferences(inventory: RigInventory): Finding[] {
+  const findings: Finding[] = [];
+  const seenRefs = new Set<string>();
+  const seenScripts = new Set<string>();
+
+  const projectExisting = buildExistingPathSet(inventory.existingRelPaths);
+  const ignoredPrefixes = inventory.ignoredDirPrefixes;
+  const scriptSet = new Set(inventory.packageScripts);
+  const metaRef = RULE_METADATA['RL-REF-01'];
+  const metaScript = RULE_METADATA['RL-REF-02'];
+
+  const recordDeadRef = (sourcePath: string, line: number, rawRef: string, resolved: string): void => {
+    const key = `${sourcePath}:${resolved}`;
+    if (seenRefs.has(key)) return;
+    seenRefs.add(key);
+    findings.push({
+      id: shortHash(`RL-REF-01:${key}`),
+      ruleId: 'RL-REF-01',
+      pillar: metaRef.pillar,
+      severity: 'warn',
+      title: metaRef.title,
+      message: clip(
+        `${sourcePath}:${line} references "${rawRef}", which was not found (resolved: ${resolved}).`,
+        MAX_MESSAGE_LEN,
+      ),
+      locations: [{ path: sourcePath, line }],
+      evidence: clip(`${rawRef} -> ${resolved}`, MAX_EVIDENCE_LEN),
+      suggestion: metaRef.remediationSummary,
+      estimatedStartupTokensSaved: 0,
+      estimatedOnDemandTokensSaved: 0,
+    });
+  };
+
+  const recordMissingScript = (sourcePath: string, line: number, cmd: string, script: string): void => {
+    const key = `${sourcePath}:${script}`;
+    if (seenScripts.has(key)) return;
+    seenScripts.add(key);
+    findings.push({
+      id: shortHash(`RL-REF-02:${key}`),
+      ruleId: 'RL-REF-02',
+      pillar: metaScript.pillar,
+      severity: 'warn',
+      title: metaScript.title,
+      message: clip(
+        `${sourcePath}:${line} runs "${cmd}", but script "${script}" is not defined in package.json.`,
+        MAX_MESSAGE_LEN,
+      ),
+      locations: [{ path: sourcePath, line }],
+      evidence: clip(cmd, MAX_EVIDENCE_LEN),
+      suggestion: metaScript.remediationSummary,
+      estimatedStartupTokensSaved: 0,
+      estimatedOnDemandTokensSaved: 0,
+    });
+  };
+
+  // 1. Project instruction files
+  const sortedInstructions = [...inventory.instructions].sort(
+    (a, b) => cmpStr(a.scope, b.scope) || cmpStr(a.agent, b.agent) || cmpStr(a.path, b.path),
+  );
+  for (const file of sortedInstructions) {
+    // Skip global instruction files (no active project root)
+    if (file.scope === 'global' || !file.content) continue;
+    const scanned = scanMarkdown(file.content);
+
+    // RL-REF-01: markdown links
+    for (const link of scanned.links) {
+      if (isPlaceholderOrNonPath(link.target)) continue;
+      const check = resolveRefTarget(link.target, file.relDir, projectExisting, ignoredPrefixes, true);
+      if (check.dead) {
+        recordDeadRef(file.path, link.line, link.target, check.resolved);
+      }
+    }
+
+    // RL-REF-01: bare inline code path tokens (suppressed if scanTruncated === true)
+    if (!inventory.scanTruncated) {
+      for (const inline of scanned.inlineCode) {
+        if (!looksLikeBareRelativePath(inline.code)) continue;
+        const check = resolveRefTarget(inline.code, file.relDir, projectExisting, ignoredPrefixes, true);
+        if (check.dead) {
+          recordDeadRef(file.path, inline.line, inline.code, check.resolved);
+        }
+      }
+    }
+
+    // RL-REF-02: missing package.json scripts
+    if (inventory.hasPackageJson) {
+      for (const block of scanned.codeBlocks) {
+        if (!block.isShell) continue;
+        const lines = block.content.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+          const missing = extractMissingScriptsFromLine(lines[i], scriptSet);
+          for (const m of missing) {
+            recordMissingScript(file.path, block.startLine + 1 + i, m.cmd, m.script);
+          }
+        }
+      }
+      for (const inline of scanned.inlineCode) {
+        const missing = extractMissingScriptsFromLine(inline.code, scriptSet);
+        for (const m of missing) {
+          recordMissingScript(file.path, inline.line, m.cmd, m.script);
+        }
+      }
+    }
+  }
+
+  // 2. Skills: check internal markdown links against bundleFiles; check project skill scripts against package.json
+  const seenSkillRealpath = new Set<string>();
+  const sortedSkills = [...inventory.skills].sort(
+    (a, b) => cmpStr(a.scope, b.scope) || cmpStr(a.agent, b.agent) || cmpStr(a.path, b.path),
+  );
+  for (const skill of sortedSkills) {
+    const dedupeKey = skill.canonicalRealpathHash || `${skill.scope}:${skill.agent}:${skill.skillDirPath}`;
+    if (seenSkillRealpath.has(dedupeKey)) continue;
+    seenSkillRealpath.add(dedupeKey);
+    if (!skill.bodyContent) continue;
+
+    const scanned = scanMarkdown(skill.bodyContent);
+    const bundleSet = buildExistingPathSet(skill.bundleFiles.map((f) => f.relPath));
+
+    for (const link of scanned.links) {
+      if (isPlaceholderOrNonPath(link.target)) continue;
+      // Only check skill-internal links (ignore links escaping with ..)
+      const decoded = safeDecodeUri(stripQueryAndAnchor(link.target.trim()));
+      const norm = stripTrailingSlash(normalizePosix(decoded));
+      if (!norm || norm === '..') continue;
+      if (isIgnoredByPrefix(norm, ignoredPrefixes)) continue;
+      if (!bundleSet.has(norm)) {
+        // For project skills, fall back to checking projectExisting before flagging dead
+        if (skill.scope === 'project' && projectExisting.has(norm)) continue;
+        recordDeadRef(skill.path, link.line, link.target, norm);
+      }
+    }
+
+    if (inventory.hasPackageJson && skill.scope === 'project') {
+      for (const block of scanned.codeBlocks) {
+        if (!block.isShell) continue;
+        const lines = block.content.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+          const missing = extractMissingScriptsFromLine(lines[i], scriptSet);
+          for (const m of missing) {
+            recordMissingScript(skill.path, block.startLine + 1 + i, m.cmd, m.script);
+          }
+        }
+      }
+      for (const inline of scanned.inlineCode) {
+        const missing = extractMissingScriptsFromLine(inline.code, scriptSet);
+        for (const m of missing) {
+          recordMissingScript(skill.path, inline.line, m.cmd, m.script);
+        }
+      }
+    }
+  }
+
+  return findings;
+}
