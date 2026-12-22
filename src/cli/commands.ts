@@ -27,7 +27,7 @@ export interface CliIo {
   cwd: string;
 }
 
-const DEFAULT_VERSION = '0.1.0';
+const DEFAULT_VERSION = '0.1.1';
 
 export function readPackageVersion(): string {
   try {

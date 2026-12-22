@@ -374,7 +374,7 @@ function initPlayground(): void {
     const rawReport = auditInventory(inventory, {
       lang: state.lang,
       generatedAt: null,
-      toolVersion: '0.1.0',
+      toolVersion: '0.1.1',
     });
     const report = redactReport(rawReport);
     const reportLocale = report.locale ?? 'en';
