@@ -17,7 +17,7 @@
 
 ```bash
 # 免安装直接运行
-npx riglint
+npx @tony-sha/riglint
 
 # 安装为 Agent Skill (skills.sh)
 npx skills add tony-sha/riglint
@@ -27,10 +27,10 @@ npx skills add tony-sha/riglint
 /plugin install riglint@riglint
 
 # 安装为原生 Pi 1.10.0 扩展 + Skill
-pi install npm:riglint
+pi install npm:@tony-sha/riglint
 
 # 作为 stdio MCP 服务运行（默认禁用写盘）
-npx -y riglint mcp
+npx -y @tony-sha/riglint mcp
 ```
 
 ---

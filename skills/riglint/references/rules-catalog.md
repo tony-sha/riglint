@@ -85,7 +85,7 @@ riglint mcp [--output-dir <dir>]
 
 ```yaml
 - name: Audit agent rig with riglint
-  run: npx riglint --project-only --sarif-out riglint.sarif --strict --deterministic
+  run: npx @tony-sha/riglint --project-only --sarif-out riglint.sarif --strict --deterministic
 - name: Upload SARIF
   if: always()
   uses: github/codeql-action/upload-sarif@v3
@@ -100,7 +100,7 @@ riglint mcp [--output-dir <dir>]
   "mcpServers": {
     "riglint": {
       "command": "npx",
-      "args": ["-y", "riglint", "mcp"]
+      "args": ["-y", "@tony-sha/riglint", "mcp"]
     }
   }
 }

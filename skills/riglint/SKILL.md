@@ -17,20 +17,20 @@ Zero-dependency, read-only static auditor for AI coding agent instruction files,
 
 1. **Full Rig Audit** (project + global configs, read-only, redacted by default):
    ```bash
-   npx riglint audit
+   npx @tony-sha/riglint audit
    ```
 2. **Scoped Scans** when targeting one surface:
    ```bash
-   npx riglint audit --project-only
-   npx riglint audit --global-only
-   npx riglint skill-check ./path/to/skill
+   npx @tony-sha/riglint audit --project-only
+   npx @tony-sha/riglint audit --global-only
+   npx @tony-sha/riglint skill-check ./path/to/skill
    ```
 3. **Export Formats** for review, sharing, or CI gates:
    ```bash
-   npx riglint --html report.html
-   npx riglint --markdown > summary.md
-   npx riglint --sarif-out riglint.sarif --strict
-   npx riglint --json
+   npx @tony-sha/riglint --html report.html
+   npx @tony-sha/riglint --markdown > summary.md
+   npx @tony-sha/riglint --sarif-out riglint.sarif --strict
+   npx @tony-sha/riglint --json
    ```
 4. **Act on the Ranked Diet Plan**:
    - Fix `error` findings first: broken frontmatter (`RL-SKL-01`), contradictory policies (`RL-CON-01`), and severe trigger collisions (`RL-COL-01`).
@@ -49,7 +49,7 @@ Zero-dependency, read-only static auditor for AI coding agent instruction files,
 
 - Run as a stdio MCP server:
   ```bash
-  npx riglint mcp
+  npx @tony-sha/riglint mcp
   ```
 - Optional fail-closed write directory for exported reports: pass `--output-dir <dir>` (or set `RIGLINT_OUTPUT_DIR`). Without it, disk writes remain disabled.
 - In Pi, the bundled extension exposes riglint commands directly alongside this skill.
