@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-qpsczJoBlN0sLHth4Jad+xhB5E5WQ2zUHoI/7dcAM78='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none';">
+  <title>riglint Playground — Local AI Agent Rig Auditor</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="pg-header">
+    <div class="pg-brand">
+      <span class="pg-logo">riglint</span>
+      <span class="pg-badge">v0.1 · Playground</span>
+      <span class="pg-privacy">100% browser-local · Zero backend · Zero uploads</span>
+    </div>
+    <div class="pg-header-actions">
+      <button type="button" id="btn-theme" class="pg-btn pg-btn-ghost">Dark mode</button>
+      <button type="button" id="btn-copy-json" class="pg-btn pg-btn-ghost">Copy JSON</button>
+      <button type="button" id="btn-download-html" class="pg-btn pg-btn-primary">Download HTML</button>
+    </div>
+  </header>
+
+  <main class="pg-main">
+    <section class="pg-toolbar" aria-label="Preset selector">
+      <div class="pg-preset-group" role="group" aria-label="Synthetic presets">
+        <span class="pg-label">Preset:</span>
+        <button type="button" class="pg-chip is-active" data-preset="bloated-monorepo">Bloated Monorepo Rig</button>
+        <button type="button" class="pg-chip" data-preset="colliding-skills">Colliding 12-Skill Setup</button>
+        <button type="button" class="pg-chip" data-preset="clean-reference">Clean Reference Rig</button>
+      </div>
+      <div class="pg-status" id="pg-status" role="status" aria-live="polite">Ready</div>
+    </section>
+
+    <section class="pg-metrics" aria-label="Live audit summary">
+      <article class="pg-metric-card pg-metric-score">
+        <div class="pg-metric-label">Health Score</div>
+        <div class="pg-metric-value-row">
+          <span class="pg-score-num" id="metric-score">—</span>
+          <span class="pg-grade-badge" id="metric-grade">—</span>
+        </div>
+        <div class="pg-metric-sub" id="metric-issues">0 errors · 0 warnings</div>
+      </article>
+      <article class="pg-metric-card">
+        <div class="pg-metric-label">Startup Context Tax</div>
+        <div class="pg-metric-value" id="metric-startup-tokens">—</div>
+        <div class="pg-metric-sub" id="metric-startup-split">Measured + Est. MCP</div>
+      </article>
+      <article class="pg-metric-card">
+        <div class="pg-metric-label">Reclaimable Tokens</div>
+        <div class="pg-metric-value" id="metric-reclaimable">—</div>
+        <div class="pg-metric-sub" id="metric-pct-window">0% of 200k window</div>
+      </article>
+      <article class="pg-metric-card">
+        <div class="pg-metric-label">Skill Collisions &amp; Drift</div>
+        <div class="pg-metric-value" id="metric-collisions">—</div>
+        <div class="pg-metric-sub" id="metric-skills-count">0 skills inspected</div>
+      </article>
+    </section>
+
+    <section class="pg-workspace">
+      <div class="pg-editor-pane">
+        <div class="pg-tabs" role="tablist" aria-label="Virtual rig files">
+          <button type="button" role="tab" aria-selected="true" class="pg-tab is-active" data-tab="CLAUDE.md">CLAUDE.md</button>
+          <button type="button" role="tab" aria-selected="false" class="pg-tab" data-tab="AGENTS.md">AGENTS.md</button>
+          <button type="button" role="tab" aria-selected="false" class="pg-tab" data-tab="SKILL.md">SKILL.md</button>
+          <button type="button" role="tab" aria-selected="false" class="pg-tab" data-tab=".mcp.json">.mcp.json</button>
+        </div>
+        <div class="pg-editor-meta">
+          <span id="editor-file-path">CLAUDE.md</span>
+          <span id="editor-file-stats">0 lines · 0 est. tokens</span>
+        </div>
+        <textarea
+          id="pg-editor"
+          class="pg-textarea"
+          spellcheck="false"
+          aria-label="Editable virtual rig file"
+        ></textarea>
+        <div class="pg-editor-hint" id="pg-editor-error" role="alert"></div>
+
+        <div class="pg-diet-card">
+          <div class="pg-diet-header">
+            <h2 class="pg-diet-title">Top Diet Plan Actions</h2>
+            <span class="pg-diet-sub" id="diet-summary">Ranked by startup tokens saved</span>
+          </div>
+          <ol class="pg-diet-list" id="pg-diet-list"></ol>
+        </div>
+      </div>
+
+      <div class="pg-preview-pane">
+        <div class="pg-preview-header">
+          <span class="pg-preview-title">Live Sandboxed HTML Report</span>
+          <span class="pg-preview-sandbox">iframe sandbox="allow-scripts" (opaque origin)</span>
+        </div>
+        <iframe
+          id="report-frame"
+          class="pg-iframe"
+          sandbox="allow-scripts"
+          title="riglint interactive HTML audit report"
+        ></iframe>
+      </div>
+    </section>
+  </main>
+
+  <footer class="pg-footer">
+    <span>riglint · MIT License · Zero dependencies · All parsing &amp; scoring execute locally in your browser.</span>
+    <span class="pg-footer-note">Note: Preset data is synthetic. Edits never leave this tab.</span>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 228" width="760" height="228" role="img" aria-labelledby="rl-c-desc-191697c338b2">
+  <title id="rl-c-desc-191697c338b2">Top Skill Trigger Collisions (3 pairs)</title>
+  <rect x="0.5" y="0.5" width="759" height="227" rx="12" fill="var(--rl-surface, #faf8f5)" stroke="var(--rl-border, #e2dcd3)"/>
+  <text x="24" y="26" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.2" fill="var(--rl-muted, #5c574f)">TOP SKILL TRIGGER COLLISIONS</text>
+  <text x="736" y="26" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10.5" fill="var(--rl-muted, #5c574f)">3 shown of 3 pairs</text>
+  <g>
+    <text x="24" y="63" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="600" fill="var(--rl-ink, #181715)">code-review ↔ pr-reviewer</text>
+    <rect x="628" y="50" width="52" height="17" rx="8.5" fill="#b8292f"/>
+    <text x="654" y="61.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9" font-weight="700" letter-spacing="0.6" fill="#ffffff">ERROR</text>
+    <rect x="688" y="50" width="48" height="17" rx="8.5" fill="var(--rl-surface-alt, #ebe6de)" stroke="var(--rl-border, #d8d1c7)"/>
+    <text x="712" y="61.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="var(--rl-ink, #181715)">76%</text>
+    <rect x="24" y="72" width="712" height="8" rx="4" fill="var(--rl-surface-alt, #ebe6de)"/>
+    <rect x="24" y="72" width="541.8" height="8" rx="4" fill="#b8292f"/>
+    <text x="24" y="93" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="var(--rl-muted, #5c574f)">Shared: code diff, code quality, feedback code, code, change, review, bug, check</text>
+    <line x1="24" y1="101" x2="736" y2="101" stroke="var(--rl-border, #e2dcd3)" stroke-width="0.75" stroke-opacity="0.7"/>
+  </g>
+  <g>
+    <text x="24" y="117" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="600" fill="var(--rl-ink, #181715)">code-review ↔ diff-checker</text>
+    <rect x="628" y="104" width="52" height="17" rx="8.5" fill="#b87914"/>
+    <text x="654" y="115.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9" font-weight="700" letter-spacing="0.6" fill="#ffffff">WARN</text>
+    <rect x="688" y="104" width="48" height="17" rx="8.5" fill="var(--rl-surface-alt, #ebe6de)" stroke="var(--rl-border, #d8d1c7)"/>
+    <text x="712" y="115.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="var(--rl-ink, #181715)">61%</text>
+    <rect x="24" y="126" width="712" height="8" rx="4" fill="var(--rl-surface-alt, #ebe6de)"/>
+    <rect x="24" y="126" width="431.5" height="8" rx="4" fill="#b87914"/>
+    <text x="24" y="147" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="var(--rl-muted, #5c574f)">Shared: code diff, code quality, pull request, code, bug, check, diff, feedback</text>
+    <line x1="24" y1="155" x2="736" y2="155" stroke="var(--rl-border, #e2dcd3)" stroke-width="0.75" stroke-opacity="0.7"/>
+  </g>
+  <g>
+    <text x="24" y="171" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="600" fill="var(--rl-ink, #181715)">diff-checker ↔ pr-reviewer</text>
+    <rect x="628" y="158" width="52" height="17" rx="8.5" fill="#b87914"/>
+    <text x="654" y="169.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9" font-weight="700" letter-spacing="0.6" fill="#ffffff">WARN</text>
+    <rect x="688" y="158" width="48" height="17" rx="8.5" fill="var(--rl-surface-alt, #ebe6de)" stroke="var(--rl-border, #d8d1c7)"/>
+    <text x="712" y="169.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="var(--rl-ink, #181715)">61%</text>
+    <rect x="24" y="180" width="712" height="8" rx="4" fill="var(--rl-surface-alt, #ebe6de)"/>
+    <rect x="24" y="180" width="431.5" height="8" rx="4" fill="#b87914"/>
+    <text x="24" y="201" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="var(--rl-muted, #5c574f)">Shared: code diff, code quality, pull request, code, bug, check, diff, feedback</text>
+  </g>
+</svg>

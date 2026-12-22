@@ -1,0 +1,6 @@
+node_modules
+dist
+site/riglint.bundle.js
+site/app.js
+coverage
+.DS_Store

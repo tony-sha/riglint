@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 200" width="760" height="200" role="img" aria-labelledby="rl-t-desc-9d2073ddc12d">
+  <title id="rl-t-desc-9d2073ddc12d">Cold-Start Context Tax: 32,166 estimated startup tokens (25.1% of 128k, 16.1% of 200k)</title>
+  <defs>
+    <clipPath id="rl-t-clip-9d2073ddc12d">
+      <rect x="24" y="84" width="712" height="34" rx="6"/>
+    </clipPath>
+    <pattern id="rl-t-hatch-9d2073ddc12d" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="8" height="8" fill="#b8292f"/>
+      <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(255,255,255,0.42)" stroke-width="3"/>
+    </pattern>
+    <pattern id="rl-t-swatch-9d2073ddc12d" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="6" height="6" fill="#b8292f"/>
+      <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(255,255,255,0.5)" stroke-width="2.2"/>
+    </pattern>
+  </defs>
+  <rect x="0.5" y="0.5" width="759" height="199" rx="12" fill="var(--rl-surface, #faf8f5)" stroke="var(--rl-border, #e2dcd3)"/>
+  <text x="24" y="26" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.2" fill="var(--rl-muted, #5c574f)">COLD-START CONTEXT TAX BREAKDOWN</text>
+  <text x="24" y="51" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="var(--rl-ink, #181715)">32,166 tok total (14,166 measured)</text>
+  <rect x="492" y="34" width="116" height="22" rx="11" fill="var(--rl-surface-alt, #ebe6de)" stroke="var(--rl-border, #d8d1c7)"/>
+  <text x="550" y="48.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10.5" font-weight="600" fill="var(--rl-ink, #181715)">128k: 25.1%</text>
+  <rect x="620" y="34" width="116" height="22" rx="11" fill="var(--rl-surface-alt, #ebe6de)" stroke="var(--rl-border, #d8d1c7)"/>
+  <text x="678" y="48.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10.5" font-weight="600" fill="var(--rl-ink, #181715)">200k: 16.1%</text>
+  <rect x="24" y="84" width="712" height="34" rx="6" fill="var(--rl-surface-alt, #ebe6de)"/>
+  <g clip-path="url(#rl-t-clip-9d2073ddc12d)"><rect x="24.0" y="84" width="2.0" height="34" fill="#1f4e79"/><rect x="26.0" y="84" width="223.4" height="34" fill="#2e7d6f"/><line x1="26.0" y1="84" x2="26.0" y2="118" stroke="var(--rl-surface, #faf8f5)" stroke-width="1.5"/><rect x="249.4" y="84" width="5.3" height="34" fill="#c7881f"/><line x1="249.4" y1="84" x2="249.4" y2="118" stroke="var(--rl-surface, #faf8f5)" stroke-width="1.5"/><rect x="254.6" y="84" width="291.3" height="34" fill="url(#rl-t-hatch-9d2073ddc12d)"/><line x1="254.6" y1="84" x2="254.6" y2="118" stroke="var(--rl-surface, #faf8f5)" stroke-width="1.5"/></g>
+  <text x="24" y="133" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10" fill="var(--rl-muted, #5c574f)">0</text>
+  <text x="380" y="133" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10" fill="var(--rl-muted, #5c574f)">22k</text>
+  <text x="736" y="133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10" fill="var(--rl-muted, #5c574f)">44k (zoomed scale)</text>
+  <g><rect x="24" y="148" width="12" height="12" rx="2.5" fill="#1f4e79"/><text x="43" y="158" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="var(--rl-ink, #181715)">Global Instructions (measured): 36 tok</text></g>
+  <g><rect x="388" y="148" width="12" height="12" rx="2.5" fill="#2e7d6f"/><text x="407" y="158" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="var(--rl-ink, #181715)">Project Instructions (measured): 13,805 tok</text></g>
+  <g><rect x="24" y="170" width="12" height="12" rx="2.5" fill="#c7881f"/><text x="43" y="180" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="var(--rl-ink, #181715)">Skill Metadata (measured): 325 tok</text></g>
+  <g><rect x="388" y="170" width="12" height="12" rx="2.5" fill="url(#rl-t-swatch-9d2073ddc12d)" stroke="#b8292f" stroke-width="0.75"/><text x="407" y="180" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="var(--rl-ink, #181715)">MCP Schemas (est., 10 on / 1 off): 18,000 tok</text></g>
+</svg>

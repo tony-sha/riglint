@@ -1,0 +1,315 @@
+import { createHash } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import {
+  escapeHtml,
+  escapeJsonForScript,
+  escapeXml,
+  estimateTokens,
+  parseFrontmatter,
+  parseTomlMcpServers,
+  scanMarkdown,
+  sha256Base64,
+  sha256Bytes,
+  sha256Hex,
+  shortHash,
+  stripBlockquotes,
+  stripControlChars,
+  stripHtmlComments,
+} from '../src/utils/index.js';
+
+describe('hash.ts (pure-JS FIPS 180-4 SHA-256)', () => {
+  const cases = [
+    '',
+    'abc',
+    'The quick brown fox jumps over the lazy dog',
+    '你好世界 🚀 café résumé',
+    'a'.repeat(55),
+    'a'.repeat(56),
+    'a'.repeat(64),
+    'a'.repeat(128),
+    'riglint-multiblock-'.repeat(400),
+  ];
+
+  it.each(cases)('matches node:crypto for %j', (input) => {
+    const expectedHex = createHash('sha256').update(input, 'utf8').digest('hex');
+    const expectedB64 = createHash('sha256').update(input, 'utf8').digest('base64');
+
+    expect(sha256Hex(input)).toBe(expectedHex);
+    expect(sha256Base64(input)).toBe(expectedB64);
+    expect(sha256Base64(input).endsWith('=')).toBe(true); // 32 bytes -> 44 chars ending with '='
+    expect(shortHash(input)).toBe(expectedHex.slice(0, 12));
+  });
+
+  it('matches node:crypto for raw binary Uint8Array inputs', () => {
+    const bytes = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) bytes[i] = (i * 37) & 0xff;
+    const expected = createHash('sha256').update(bytes).digest();
+
+    expect(Buffer.from(sha256Bytes(bytes)).equals(expected)).toBe(true);
+    expect(sha256Hex(bytes)).toBe(expected.toString('hex'));
+    expect(sha256Base64(bytes)).toBe(expected.toString('base64'));
+  });
+});
+
+describe('escape.ts', () => {
+  it('escapes XML and HTML special characters', () => {
+    expect(escapeXml('<tag a="1" b=\'2\'>&')).toBe('&lt;tag a=&quot;1&quot; b=&apos;2&apos;&gt;&amp;');
+    expect(escapeHtml('<script>"\'&')).toBe('&lt;script&gt;&quot;&#39;&amp;');
+  });
+
+  it('escapes JSON safely for inline script blocks', () => {
+    const serialized = escapeJsonForScript({
+      x: '</script><img src=x>&\u2028\u2029',
+    });
+    expect(serialized).not.toContain('</script>');
+    expect(serialized).not.toContain('<');
+    expect(serialized).not.toContain('>');
+    expect(serialized).not.toContain('&');
+    expect(serialized).toContain('\\u003c/script\\u003e');
+    expect(serialized).toContain('\\u2028');
+    expect(serialized).toContain('\\u2029');
+    expect(JSON.parse(serialized)).toEqual({ x: '</script><img src=x>&\u2028\u2029' });
+  });
+
+  it('strips ANSI CSI, OSC, CR, C0 control chars, and DEL while keeping tab/LF', () => {
+    const dirty = 'ok\x1b[31mRED\x1b[0m\x1b]8;;https://evil.test\x07link\x1b]0;title\x1b\\\r\n\t\x00\x08\x0b\x1f\x7fend';
+    expect(stripControlChars(dirty)).toBe('okREDlink\n\tend');
+  });
+});
+
+describe('tokens.ts', () => {
+  it('returns 0 for empty strings and normalizes CRLF to LF', () => {
+    expect(estimateTokens('')).toBe(0);
+    expect(estimateTokens('a\r\nb\r\nc')).toBe(estimateTokens('a\nb\nc'));
+  });
+
+  it('is monotonic for EN, CJK, and code growth', () => {
+    const enShort = 'Use vitest for tests.';
+    const enLong = enShort + ' Run npm run typecheck before opening a pull request.';
+    expect(estimateTokens(enLong)).toBeGreaterThan(estimateTokens(enShort));
+
+    const zhShort = '运行单元测试';
+    const zhLong = zhShort + '，确保代码质量和类型检查全部通过。';
+    expect(estimateTokens(zhShort)).toBeGreaterThanOrEqual(8);
+    expect(estimateTokens(zhLong)).toBeGreaterThan(estimateTokens(zhShort));
+
+    const codeShort = 'function fooBarBaz(x: number) { return x + 1; }';
+    const codeLong = codeShort + '\n  const resultValue = fooBarBaz(123456789);';
+    expect(estimateTokens(codeLong)).toBeGreaterThan(estimateTokens(codeShort));
+  });
+
+  it('splits camelCase identifiers and acronyms deterministically', () => {
+    expect(estimateTokens('getHTTPServerResponse')).toBeGreaterThan(estimateTokens('get'));
+    expect(estimateTokens('foo')).toBe(1);
+    expect(estimateTokens('123456789')).toBe(3);
+  });
+});
+
+describe('frontmatter.ts', () => {
+  it('strips UTF-8 BOM, normalizes CRLF, and parses quoted colons, URLs, lists, and block scalars', () => {
+    const raw =
+      '\uFEFF---\r\n' +
+      'name: my-skill\r\n' +
+      'description: "Use when: deploying apps # not comment"\r\n' +
+      "note: 'single: quoted ''value'''\r\n" +
+      'homepage: https://example.com:8443/docs # trailing comment\r\n' +
+      'enabled: true\r\n' +
+      'priority: 3\r\n' +
+      'tags: [alpha, "beta, gamma", \'delta\']\r\n' +
+      'aliases:\r\n' +
+      '  - one\r\n' +
+      '  - two\r\n' +
+      'folded: >-\r\n' +
+      '  first line\r\n' +
+      '  second line\r\n' +
+      'literal: |-\r\n' +
+      '  line A\r\n' +
+      '  line B\r\n' +
+      '---\r\n' +
+      '# Heading\r\nBody line\r\n';
+
+    const parsed = parseFrontmatter(raw);
+    expect(parsed.hasFrontmatter).toBe(true);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.data).toEqual({
+      name: 'my-skill',
+      description: 'Use when: deploying apps # not comment',
+      note: "single: quoted 'value'",
+      homepage: 'https://example.com:8443/docs',
+      enabled: true,
+      priority: 3,
+      tags: ['alpha', 'beta, gamma', 'delta'],
+      aliases: ['one', 'two'],
+      folded: 'first line second line',
+      literal: 'line A\nline B',
+    });
+    expect(parsed.body).toBe('# Heading\nBody line\n');
+    expect(parsed.bodyStartLine).toBe(19);
+  });
+
+  it('handles missing frontmatter and reports unclosed/invalid frontmatter', () => {
+    const noFm = parseFrontmatter('# Hello\nWorld');
+    expect(noFm.hasFrontmatter).toBe(false);
+    expect(noFm.valid).toBe(true);
+    expect(noFm.body).toBe('# Hello\nWorld');
+
+    const unclosed = parseFrontmatter('---\nname: oops\n');
+    expect(unclosed.hasFrontmatter).toBe(true);
+    expect(unclosed.valid).toBe(false);
+
+    const badQuote = parseFrontmatter('---\nname: "unclosed\n---\nBody');
+    expect(badQuote.hasFrontmatter).toBe(true);
+    expect(badQuote.valid).toBe(false);
+  });
+});
+
+describe('markdown.ts', () => {
+  it('scans headings, non-fenced links, inline code, code blocks, paragraphs, and strips comments/blockquotes', () => {
+    const md = [
+      '# Title',
+      '',
+      'Read [Guide](docs/guide.md) and ignore `[fake](missing.md)` and ![img](a.png).',
+      '',
+      '> Always use yarn in quoted examples.',
+      '',
+      '<!-- secret comment with [hidden](nope.md) -->',
+      '<!-- multi',
+      'line comment -->',
+      '```bash',
+      'npm run test',
+      '[fenced](not-a-link.md)',
+      '```',
+      '',
+      '~~~typescript',
+      'const x = 1;',
+      '~~~',
+      '',
+      'Final paragraph line 1',
+      'Final paragraph line 2',
+    ].join('\n');
+
+    const scanned = scanMarkdown(md);
+    expect(scanned.headings).toEqual([{ level: 1, text: 'Title', line: 1 }]);
+    expect(scanned.links).toEqual([
+      { text: 'Guide', target: 'docs/guide.md', line: 3, isImage: false },
+      { text: 'img', target: 'a.png', line: 3, isImage: true },
+    ]);
+    expect(scanned.inlineCode).toEqual([{ code: '[fake](missing.md)', line: 3 }]);
+    expect(scanned.codeBlocks).toEqual([
+      {
+        lang: 'bash',
+        content: 'npm run test\n[fenced](not-a-link.md)',
+        startLine: 10,
+        endLine: 13,
+        isShell: true,
+      },
+      {
+        lang: 'typescript',
+        content: 'const x = 1;',
+        startLine: 15,
+        endLine: 17,
+        isShell: false,
+      },
+    ]);
+    expect(scanned.paragraphs.map((p) => p.text)).toContain('Final paragraph line 1\nFinal paragraph line 2');
+    expect(scanned.policyText).not.toContain('Always use yarn');
+    expect(scanned.policyText).not.toContain('secret comment');
+    expect(scanned.policyText).not.toContain('npm run test');
+
+    expect(stripHtmlComments('a<!-- hi -->b')).toBe('ab');
+    expect(stripBlockquotes('keep\n> drop\nkeep2')).toBe('keep\n\nkeep2');
+  });
+});
+
+describe('toml-mcp.ts', () => {
+  it('extracts allowlisted [mcp_servers.*] entries and discards secret subtables & inline tables', () => {
+    const toml = [
+      '[model]',
+      'default = "gpt-5"',
+      '',
+      '[projects."/Users/alice/secret"]',
+      'trust_level = "trusted"',
+      '',
+      '[mcp_servers.github]',
+      'command = "/usr/local/bin/npx" # inline comment',
+      'args = [',
+      '  "-y", # pkg flag',
+      '  "@modelcontextprotocol/server-github",',
+      '  "--token=ghp_1234567890abcdefghijklmnop",',
+      ']',
+      'env = { GITHUB_TOKEN = "ghp_secretvalue1234567890" }',
+      '',
+      '[mcp_servers.github.env]',
+      'API_KEY = "sk-ant-SUPERSECRET1234567890"',
+      '',
+      '[mcp_servers.github.http_headers]',
+      'Authorization = "Bearer supersecrettoken123456"',
+      '',
+      '[mcp_servers.github.env_http_headers]',
+      'X-Api-Key = "MY_KEY"',
+      '',
+      '[mcp_servers.github.oauth]',
+      'client_secret = "oauth_secret_123456789"',
+      '',
+      '[mcp_servers."my.remote"]',
+      'url = "https://user:pass@mcp.example.com:8443/sse?token=secret123#frag"',
+      'enabled = false',
+      '',
+      "[mcp_servers.'slack-bot']",
+      'url = """https://hooks.slack.com/services/T12345/B67890/abcdefghijk"""',
+      'transport = "http"',
+    ].join('\n');
+
+    const result = parseTomlMcpServers(toml);
+    expect(result.warnings).toEqual([]);
+    expect(result.entries).toHaveLength(3);
+
+    // Sorted by code-unit name
+    expect(result.entries.map((e) => e.name)).toEqual(['github', 'my.remote', 'slack-bot']);
+
+    const github = result.entries[0];
+    expect(github.transport).toBe('stdio');
+    expect(github.enabled).toBe(true);
+    expect(github.commandDisplay).toBe('npx');
+    expect(github.argsCount).toBe(3);
+    expect(github.urlOriginPath).toBeNull();
+    expect(github.configHash).toMatch(/^[a-f0-9]{64}$/);
+
+    const remote = result.entries[1];
+    expect(remote.transport).toBe('sse');
+    expect(remote.enabled).toBe(false);
+    expect(remote.urlOriginPath).toBe('https://mcp.example.com:8443/sse');
+
+    const slack = result.entries[2];
+    expect(slack.transport).toBe('http');
+    expect(slack.urlOriginPath).toBe('https://hooks.slack.com/services/***');
+
+    // Ensure ZERO raw secrets appear anywhere in serialized output
+    const dumped = JSON.stringify(result);
+    expect(dumped).not.toContain('ghp_');
+    expect(dumped).not.toContain('sk-ant-');
+    expect(dumped).not.toContain('supersecrettoken');
+    expect(dumped).not.toContain('oauth_secret');
+    expect(dumped).not.toContain('user:pass');
+    expect(dumped).not.toContain('secret123');
+    expect(dumped).not.toContain('abcdefghijk');
+    expect(dumped).not.toContain('alice');
+    expect(dumped).not.toContain('github.env');
+    expect(dumped).not.toContain('github.oauth');
+  });
+
+  it('produces identical configHash only when normalized cmd/args/urlOriginPath match', () => {
+    const a = parseTomlMcpServers('[mcp_servers.x]\ncommand = "npx"\nargs = ["-y", "a"]\n').entries[0];
+    const b = parseTomlMcpServers('[mcp_servers.x]\ncommand = "npx"\nargs = ["-y", "b"]\n').entries[0];
+    const a2 = parseTomlMcpServers('[mcp_servers.x]\ncommand = "npx"\nargs = ["-y", "a"]\n').entries[0];
+    expect(a.configHash).toBe(a2.configHash);
+    expect(a.configHash).not.toBe(b.configHash);
+  });
+
+  it('never echoes raw TOML content in warnings', () => {
+    const bad = '[mcp_servers.bad "SECRET_MARKER"\ncommand = "x"\n';
+    const result = parseTomlMcpServers(bad);
+    expect(result.warnings.length).toBeGreaterThan(0);
+    expect(JSON.stringify(result.warnings)).not.toContain('SECRET_MARKER');
+  });
+});

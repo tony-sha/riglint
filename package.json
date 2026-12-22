@@ -1,0 +1,84 @@
+{
+  "name": "riglint",
+  "version": "0.1.0",
+  "description": "Zero-dependency static auditor for AI coding agent rigs: measure hidden Context Tax, catch Skill trigger collisions, rule contradictions, dead references, and cross-agent drift.",
+  "license": "MIT",
+  "author": "tony-sha",
+  "type": "module",
+  "mcpName": "io.github.tony-sha/riglint",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "riglint": "dist/cli/index.js"
+  },
+  "files": [
+    "dist",
+    "extensions",
+    "skills",
+    ".claude-plugin",
+    "server.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tony-sha/riglint.git"
+  },
+  "homepage": "https://github.com/tony-sha/riglint#readme",
+  "bugs": {
+    "url": "https://github.com/tony-sha/riglint/issues"
+  },
+  "keywords": [
+    "riglint",
+    "ai-agent",
+    "claude-code",
+    "codex",
+    "cursor",
+    "gemini-cli",
+    "mcp",
+    "skills",
+    "context-tax",
+    "static-analysis",
+    "sarif",
+    "linter"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/riglint.ts"
+    ],
+    "skills": [
+      "./skills/riglint"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck:core": "tsc -p tsconfig.core.json --noEmit",
+    "typecheck:site": "tsc -p tsconfig.site.json --noEmit",
+    "build": "node -e \"import('node:fs').then((fs)=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc -p tsconfig.json && node -e \"import('node:fs').then((fs)=>fs.chmodSync('dist/cli/index.js',0o755))\"",
+    "build:site": "node scripts/build-site.mjs",
+    "build:assets": "node scripts/build-assets.mjs",
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm run typecheck:core && npm run build && npm test"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.2.7"
+  }
+}
