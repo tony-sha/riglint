@@ -435,21 +435,7 @@ function initPlayground(): void {
     state.editableSkillIndex = next.editableSkillIndex;
     editor.value = state.files[state.activeTab];
     updateEditorStats();
-    document.querySelectorAll<HTMLButtonElement>('[data-lang]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const lang = btn.dataset.lang as LocaleOption | undefined;
-      if (!lang) return;
-      state.lang = lang;
-      document.querySelectorAll<HTMLButtonElement>('[data-lang]').forEach((other) => {
-        const active = other.dataset.lang === lang;
-        other.classList.toggle('is-active', active);
-        other.setAttribute('aria-pressed', active ? 'true' : 'false');
-      });
-      recompute();
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
+    document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.preset === preset);
     });
     recompute();
