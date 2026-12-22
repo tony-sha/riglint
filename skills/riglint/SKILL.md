@@ -54,6 +54,11 @@ Zero-dependency, read-only static auditor for AI coding agent instruction files,
 - Optional fail-closed write directory for exported reports: pass `--output-dir <dir>` (or set `RIGLINT_OUTPUT_DIR`). Without it, disk writes remain disabled.
 - In Pi, the bundled extension exposes riglint commands directly alongside this skill.
 
+## Language Matching Rule
+
+- Match the user's conversation language when reporting or summarizing audit results, and pass `--lang zh-CN` or `--lang en` (or `lang` in MCP/Pi) when overriding auto-detection.
+- Under default `--lang auto`, `riglint` adapts report chrome, rule titles, charts, and remediation guidance to the scanned input content (Traditional Chinese tags `zh-TW`/`zh-HK` fall back to Simplified `zh-CN`).
+
 ## Reference Catalog
 
 For the full list of all 18 rules (`RL-TAX-01` through `RL-DRF-03`), scoring weights and caps, CLI flags, and CI setup recipes, read [references/rules-catalog.md](references/rules-catalog.md).

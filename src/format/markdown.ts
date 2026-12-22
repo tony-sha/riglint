@@ -1,8 +1,10 @@
 // GitHub PR comment / Step Summary Markdown formatter (browser-safe ES2022)
 
+import { getMarkdownLabels, getSeverityLabel, resolveReportLocale } from '../i18n/index.js';
 import type {
   Finding,
   FormatOptions,
+  ReportLocale,
   RigLintReport,
   Severity,
 } from '../types/index.js';
@@ -83,6 +85,9 @@ export function formatMarkdownReport(
           username: options?.username,
         });
 
+  const locale: ReportLocale = resolveReportLocale(options?.lang, safeReport.locale ?? 'en');
+  const labels = getMarkdownLabels(locale);
+
   const reclaimableStartup = safeReport.findings.reduce(
     (sum, f) => sum + (Number.isFinite(f.estimatedStartupTokensSaved) ? Math.max(0, f.estimatedStartupTokensSaved) : 0),
     0,
@@ -90,58 +95,78 @@ export function formatMarkdownReport(
   const tax = safeReport.contextTax;
   const lines: string[] = [];
 
-  lines.push(`## riglint Audit Report`);
+  lines.push(labels.heading);
   lines.push('');
   lines.push(
-    `> **Score:** **${Math.round(safeReport.score.total)}/100 (Grade ${escMdText(safeReport.score.grade)})** · **Mode:** ${escMdCode(safeReport.mode)} · **Privacy:** ${safeReport.redacted ? 'Redacted' : 'Unredacted'} · **Tool:** ${escMdCode(`v${safeReport.toolVersion}`)}`,
+    labels.quoteLine(
+      Math.round(safeReport.score.total),
+      escMdText(safeReport.score.grade),
+      escMdCode(safeReport.mode),
+      safeReport.redacted ? labels.redacted : labels.unredacted,
+      escMdCode(`v${safeReport.toolVersion}`),
+    ),
   );
   lines.push('');
 
   // KPI Summary Table
-  lines.push(`| Metric | Value | Notes |`);
+  lines.push(labels.kpiHeader);
   lines.push(`| :--- | ---: | :--- |`);
   lines.push(
-    `| Health Score | **${Math.round(safeReport.score.total)}/100** | Grade ${escMdText(safeReport.score.grade)} (${safeReport.summary.errors}E / ${safeReport.summary.warnings}W / ${safeReport.summary.infos}I) |`,
+    labels.kpiScoreRow(
+      Math.round(safeReport.score.total),
+      escMdText(safeReport.score.grade),
+      safeReport.summary.errors,
+      safeReport.summary.warnings,
+      safeReport.summary.infos,
+    ),
   );
   lines.push(
-    `| Startup Context Tax | **${formatInt(tax.totalEstimatedStartupTokens)} tok** | ${tax.pctOf128k.toFixed(1)}% of 128k · ${tax.pctOf200k.toFixed(1)}% of 200k |`,
+    labels.kpiTaxRow(
+      formatInt(tax.totalEstimatedStartupTokens),
+      tax.pctOf128k.toFixed(1),
+      tax.pctOf200k.toFixed(1),
+    ),
   );
   lines.push(
-    `| Est. Cost / 1,000 Turns | **${formatUsd(tax.estCostPer1000TurnsUncachedUsd)}** | ${formatUsd(tax.estCostPer1000TurnsCachedUsd)} cached ($3 / $0.30 per MTok ref) |`,
+    labels.kpiCostRow(
+      formatUsd(tax.estCostPer1000TurnsUncachedUsd),
+      formatUsd(tax.estCostPer1000TurnsCachedUsd),
+    ),
   );
   lines.push(
-    `| Trigger Collisions | **${safeReport.collisions.length}** | ${safeReport.summary.uniqueSkills} unique skills (${safeReport.summary.skills} total records) |`,
+    labels.kpiCollisionsRow(
+      safeReport.collisions.length,
+      safeReport.summary.uniqueSkills,
+      safeReport.summary.skills,
+    ),
   );
-  lines.push(
-    `| Reclaimable Tokens / Turn | **${formatInt(reclaimableStartup)} tok** | Always-loaded startup tokens across findings |`,
-  );
+  lines.push(labels.kpiReclaimRow(formatInt(reclaimableStartup)));
   lines.push('');
 
   // Context Tax Breakdown
-  lines.push(`### Context Tax Breakdown`);
+  lines.push(labels.taxHeading);
   lines.push('');
-  lines.push(`| Component | Basis | Tokens |`);
+  lines.push(labels.taxHeader);
   lines.push(`| :--- | :--- | ---: |`);
-  lines.push(`| Global Instructions | measured | ${formatInt(tax.globalInstructionsTokens)} |`);
-  lines.push(`| Project Instructions | measured | ${formatInt(tax.projectInstructionsTokens)} |`);
-  lines.push(`| Skill Metadata (deduped) | measured | ${formatInt(tax.skillMetadataTokens)} |`);
-  lines.push(
-    `| MCP Tool Schemas (${tax.enabledMcpCount} on / ${tax.disabledMcpCount} off) | estimated | ${formatInt(tax.estimatedMcpTokens)} |`,
-  );
-  lines.push(`| **Total Startup Tax** | **combined** | **${formatInt(tax.totalEstimatedStartupTokens)}** |`);
+  lines.push(labels.taxGlobalRow(formatInt(tax.globalInstructionsTokens)));
+  lines.push(labels.taxProjectRow(formatInt(tax.projectInstructionsTokens)));
+  lines.push(labels.taxSkillRow(formatInt(tax.skillMetadataTokens)));
+  lines.push(labels.taxMcpRow(tax.enabledMcpCount, tax.disabledMcpCount, formatInt(tax.estimatedMcpTokens)));
+  lines.push(labels.taxTotalRow(formatInt(tax.totalEstimatedStartupTokens)));
   lines.push('');
 
   // Trigger Collisions
   if (safeReport.collisions.length > 0) {
-    lines.push(`### Skill Trigger Collisions`);
+    lines.push(labels.collisionsHeading);
     lines.push('');
-    lines.push(`| Skill A | Skill B | Score | Severity | Shared Terms |`);
+    lines.push(labels.collisionsHeader);
     lines.push(`| :--- | :--- | ---: | :--- | :--- |`);
     for (const c of safeReport.collisions.slice(0, 10)) {
       const pct = `${Math.round(Math.max(0, Math.min(1, c.score)) * 100)}%`;
       const shared = c.sharedTerms.slice(0, 5).map(escMdCell).join(', ') || '—';
+      const sevDisplay = locale === 'zh-CN' ? getSeverityLabel(c.severity, locale) : c.severity;
       lines.push(
-        `| ${escMdCode(c.skillA)} | ${escMdCode(c.skillB)} | ${pct} | ${escMdText(c.severity)} | ${shared} |`,
+        `| ${escMdCode(c.skillA)} | ${escMdCode(c.skillB)} | ${pct} | ${escMdText(sevDisplay)} | ${shared} |`,
       );
     }
     lines.push('');
@@ -149,9 +174,9 @@ export function formatMarkdownReport(
 
   // Diet Plan
   if (options?.showPlan !== false && safeReport.dietPlan.length > 0) {
-    lines.push(`### Ranked Diet Plan`);
+    lines.push(labels.planHeading);
     lines.push('');
-    lines.push(`| Rank | Rule | Action | Startup Saved | On-Demand Saved |`);
+    lines.push(labels.planHeader);
     lines.push(`| ---: | :--- | :--- | ---: | ---: |`);
     const orderedPlan = [...safeReport.dietPlan].sort((a, b) => a.rank - b.rank);
     for (const item of orderedPlan) {
@@ -169,25 +194,26 @@ export function formatMarkdownReport(
   const visible = sorted.slice(0, maxFindings);
 
   lines.push(`<details>`);
-  lines.push(`<summary><strong>Findings (${sorted.length}: ${safeReport.summary.errors} errors, ${safeReport.summary.warnings} warnings, ${safeReport.summary.infos} info)</strong></summary>`);
+  lines.push(`<summary><strong>${escMdText(labels.findingsSummary(sorted.length, safeReport.summary.errors, safeReport.summary.warnings, safeReport.summary.infos))}</strong></summary>`);
   lines.push('');
 
   if (sorted.length === 0) {
-    lines.push(`No findings detected.`);
+    lines.push(labels.findingsClean);
   } else {
-    lines.push(`| Severity | Rule | Title | Location | Suggestion |`);
+    lines.push(labels.findingsHeader);
     lines.push(`| :--- | :--- | :--- | :--- | :--- |`);
     for (const f of visible) {
       const loc = f.locations[0]
         ? `${f.locations[0].path}${f.locations[0].line !== undefined ? `:${f.locations[0].line}` : ''}`
         : '—';
+      const sevDisplay = locale === 'zh-CN' ? getSeverityLabel(f.severity, locale) : f.severity.toUpperCase();
       lines.push(
-        `| ${escMdText(f.severity.toUpperCase())} | ${escMdCode(f.ruleId)} | ${escMdCell(f.title)} | ${loc === '—' ? '—' : escMdCode(loc)} | ${escMdCell(f.suggestion)} |`,
+        `| ${escMdText(sevDisplay)} | ${escMdCode(f.ruleId)} | ${escMdCell(f.title)} | ${loc === '—' ? '—' : escMdCode(loc)} | ${escMdCell(f.suggestion)} |`,
       );
     }
     if (sorted.length > visible.length) {
       lines.push('');
-      lines.push(`_Showing ${visible.length} of ${sorted.length} findings._`);
+      lines.push(labels.findingsShowing(visible.length, sorted.length));
     }
   }
 

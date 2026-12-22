@@ -1,12 +1,21 @@
 // Self-contained, CSP-locked editorial HTML report renderer (browser-safe ES2022)
 // Uses strictly textContent, classList, dataset, and escaped SSR markup (no unsafe DOM sinks or links).
 
+import {
+  getDriftStatusLabel,
+  getHtmlLabels,
+  getPillarLabel,
+  getPillarShortLabel,
+  getScopeLabel,
+  getSeverityLabel,
+  resolveReportLocale,
+} from '../i18n/index.js';
 import type {
   AgentId,
   DriftMatrixRow,
   Finding,
-  PillarId,
   RenderHtmlOptions,
+  ReportLocale,
   RigLintReport,
   Severity,
 } from '../types/index.js';
@@ -22,13 +31,6 @@ import {
   renderContextTaxSvg,
   renderScoreGaugeSvg,
 } from './svg-charts.js';
-
-const PILLAR_LABELS: Readonly<Record<PillarId, string>> = Object.freeze({
-  'context-budget': 'Context Budget',
-  'trigger-clarity': 'Trigger Clarity',
-  'rule-hygiene': 'Rule Hygiene',
-  'sync-structure': 'Sync & Structure',
-});
 
 const SEVERITY_ORDER: Readonly<Record<Severity, number>> = Object.freeze({
   error: 0,
@@ -50,11 +52,41 @@ export const REPORT_INLINE_SCRIPT = [
   '      report = null;',
   '    }',
   '  }',
+  '  var ui = {',
+  '    copyPlan: "Copy Fix Plan",',
+  '    copiedPlan: "Copied Fix Plan",',
+  '    themeDark: "Obsidian Dark",',
+  '    themeLight: "Paper Light",',
+  '    findingsCountTemplate: "{visible} of {total} findings",',
+  '    planHeader: "riglint Fix Plan",',
+  '    startupTaxPrefix: "Startup Context Tax: ",',
+  '    actionPrefix: "Action: ",',
+  '    savingsPrefix: "Savings: ",',
+  '    targetsPrefix: "Targets: ",',
+  '    noFixesText: "No prioritized fixes required.",',
+  '    startupLabel: "startup",',
+  '    onDemandLabel: "on-demand",',
+  '    tokensLabel: "tokens",',
+  '    gradeWord: "Grade"',
+  '  };',
+  '  var uiEl = document.getElementById("riglint-ui");',
+  '  if (uiEl && uiEl.textContent) {',
+  '    try {',
+  '      var parsedUi = JSON.parse(uiEl.textContent);',
+  '      if (parsedUi && typeof parsedUi === "object") {',
+  '        for (var k in ui) {',
+  '          if (Object.prototype.hasOwnProperty.call(parsedUi, k) && typeof parsedUi[k] === "string") {',
+  '            ui[k] = parsedUi[k];',
+  '          }',
+  '        }',
+  '      }',
+  '    } catch (_errUi) {}',
+  '  }',
   '  var themeBtn = document.getElementById("rl-theme-toggle");',
   '  function syncThemeLabel() {',
   '    if (!themeBtn) return;',
   '    var current = root.getAttribute("data-theme") === "dark" ? "dark" : "light";',
-  '    themeBtn.textContent = current === "dark" ? "Paper Light" : "Obsidian Dark";',
+  '    themeBtn.textContent = current === "dark" ? ui.themeLight : ui.themeDark;',
   '    themeBtn.setAttribute("aria-pressed", current === "dark" ? "true" : "false");',
   '  }',
   '  if (themeBtn) {',
@@ -87,7 +119,7 @@ export const REPORT_INLINE_SCRIPT = [
   '      if (match) shown++;',
   '    }',
   '    if (countEl) {',
-  '      countEl.textContent = shown + " of " + cards.length + " findings";',
+  '      countEl.textContent = ui.findingsCountTemplate.replace("{visible}", String(shown)).replace("{total}", String(cards.length));',
   '    }',
   '    if (emptyEl) {',
   '      emptyEl.hidden = shown > 0 || cards.length === 0;',
@@ -127,21 +159,21 @@ export const REPORT_INLINE_SCRIPT = [
   '  function buildFixPlanText() {',
   '    if (!report) return "";',
   '    var lines = [];',
-  '    lines.push("riglint Fix Plan (Score: " + report.score.total + "/100, Grade " + report.score.grade + ")");',
-  '    lines.push("Startup Context Tax: " + report.contextTax.totalEstimatedStartupTokens + " est. tokens (" + report.contextTax.pctOf200k + "% of 200k)");',
+  '    lines.push(ui.planHeader + " (" + report.score.total + "/100, " + ui.gradeWord + " " + report.score.grade + ")");',
+  '    lines.push(ui.startupTaxPrefix + report.contextTax.totalEstimatedStartupTokens + " " + ui.tokensLabel + " (" + report.contextTax.pctOf200k + "% / 200k)");',
   '    lines.push("");',
   '    if (Array.isArray(report.dietPlan) && report.dietPlan.length > 0) {',
   '      for (var i = 0; i < report.dietPlan.length; i++) {',
   '        var item = report.dietPlan[i];',
   '        lines.push("#" + item.rank + " [" + item.ruleId + "] " + item.title);',
-  '        lines.push("   Action: " + item.action);',
-  '        lines.push("   Savings: " + item.startupTokensSaved + " startup / " + item.onDemandTokensSaved + " on-demand tokens");',
+  '        lines.push("   " + ui.actionPrefix + item.action);',
+  '        lines.push("   " + ui.savingsPrefix + item.startupTokensSaved + " " + ui.startupLabel + " / " + item.onDemandTokensSaved + " " + ui.onDemandLabel + " " + ui.tokensLabel);',
   '        if (Array.isArray(item.targetPaths) && item.targetPaths.length > 0) {',
-  '          lines.push("   Targets: " + item.targetPaths.join(", "));',
+  '          lines.push("   " + ui.targetsPrefix + item.targetPaths.join(", "));',
   '        }',
   '      }',
   '    } else {',
-  '      lines.push("No prioritized fixes required.");',
+  '      lines.push(ui.noFixesText);',
   '    }',
   '    return lines.join("\\n");',
   '  }',
@@ -167,8 +199,8 @@ export const REPORT_INLINE_SCRIPT = [
   '      if (!text) return;',
   '      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {',
   '        navigator.clipboard.writeText(text).then(function () {',
-  '          copyBtn.textContent = "Copied Fix Plan";',
-  '          setTimeout(function () { copyBtn.textContent = "Copy Fix Plan"; }, 1800);',
+  '          copyBtn.textContent = ui.copiedPlan;',
+  '          setTimeout(function () { copyBtn.textContent = ui.copyPlan; }, 1800);',
   '        }, function () {',
   '          showFallback(text);',
   '        });',
@@ -228,15 +260,16 @@ function sortFindings(findings: Finding[]): Finding[] {
   });
 }
 
-function renderDriftMatrixSection(rows: DriftMatrixRow[]): string {
+function renderDriftMatrixSection(rows: DriftMatrixRow[], locale: ReportLocale): string {
+  const labels = getHtmlLabels(locale);
   if (rows.length === 0) {
     return [
       `<section class="rl-card" aria-labelledby="rl-drift-heading">`,
       `  <div class="rl-section-head">`,
-      `    <h2 id="rl-drift-heading">Cross-Agent Sync Drift Matrix</h2>`,
-      `    <span class="rl-chip">0 skills tracked</span>`,
+      `    <h2 id="rl-drift-heading">${cleanHtml(labels.driftHeading)}</h2>`,
+      `    <span class="rl-chip">${cleanHtml(labels.driftEmptyChip)}</span>`,
       `  </div>`,
-      `  <p class="rl-muted-note">No multi-agent or single-agent skill records were present in this audit.</p>`,
+      `  <p class="rl-muted-note">${cleanHtml(labels.driftEmptyNote)}</p>`,
       `</section>`,
     ].join('\n');
   }
@@ -265,7 +298,7 @@ function renderDriftMatrixSection(rows: DriftMatrixRow[]): string {
                 : 'rl-cell-pill is-synced';
           return [
             `<td>`,
-            `  <span class="${badgeCls}">${cleanHtml(entry.status)}</span>`,
+            `  <span class="${badgeCls}">${cleanHtml(getDriftStatusLabel(entry.status, locale))}</span>`,
             `  <div class="rl-mono-sub">${cleanHtml(entry.hashShort)} · ${formatInt(entry.bytes)} B</div>`,
             `  <div class="rl-mono-path"><code>${cleanHtml(entry.path)}</code></div>`,
             `</td>`,
@@ -280,8 +313,8 @@ function renderDriftMatrixSection(rows: DriftMatrixRow[]): string {
       return [
         `<tr>`,
         `  <td class="rl-skill-name"><code>${cleanHtml(row.skillName)}</code></td>`,
-        `  <td><span class="rl-scope-pill">${cleanHtml(row.scope)}</span></td>`,
-        `  <td><span class="${statusClass}">${cleanHtml(row.status)}</span></td>`,
+        `  <td><span class="rl-scope-pill">${cleanHtml(getScopeLabel(row.scope, locale))}</span></td>`,
+        `  <td><span class="${statusClass}">${cleanHtml(getDriftStatusLabel(row.status, locale))}</span></td>`,
         `  ${agentCells}`,
         `  <td class="rl-diff-files">${diffText}</td>`,
         `</tr>`,
@@ -292,12 +325,12 @@ function renderDriftMatrixSection(rows: DriftMatrixRow[]): string {
   return [
     `<section class="rl-card" aria-labelledby="rl-drift-heading">`,
     `  <div class="rl-section-head">`,
-    `    <h2 id="rl-drift-heading">Cross-Agent Sync Drift Matrix</h2>`,
-    `    <span class="rl-chip">${rows.length} skills · ${driftedCount} drifted</span>`,
+    `    <h2 id="rl-drift-heading">${cleanHtml(labels.driftHeading)}</h2>`,
+    `    <span class="rl-chip">${cleanHtml(labels.driftSummaryChip(rows.length, driftedCount))}</span>`,
     `  </div>`,
     `  <div class="rl-table-wrap">`,
     `    <table class="rl-table">`,
-    `      <thead><tr><th>Skill</th><th>Scope</th><th>Status</th>${headerCells}<th>Differing Files</th></tr></thead>`,
+    `      <thead><tr><th>${cleanHtml(labels.driftColSkill)}</th><th>${cleanHtml(labels.driftColScope)}</th><th>${cleanHtml(labels.driftColStatus)}</th>${headerCells}<th>${cleanHtml(labels.driftColDiff)}</th></tr></thead>`,
     `      <tbody>`,
     bodyRows,
     `      </tbody>`,
@@ -307,15 +340,16 @@ function renderDriftMatrixSection(rows: DriftMatrixRow[]): string {
   ].join('\n');
 }
 
-function renderDietPlanSection(report: RigLintReport): string {
+function renderDietPlanSection(report: RigLintReport, locale: ReportLocale): string {
+  const labels = getHtmlLabels(locale);
   if (report.dietPlan.length === 0) {
     return [
       `<section class="rl-card" aria-labelledby="rl-plan-heading">`,
       `  <div class="rl-section-head">`,
-      `    <h2 id="rl-plan-heading">Ranked Diet Plan</h2>`,
-      `    <span class="rl-chip">0 actions</span>`,
+      `    <h2 id="rl-plan-heading">${cleanHtml(labels.planHeading)}</h2>`,
+      `    <span class="rl-chip">${cleanHtml(labels.planEmptyChip)}</span>`,
       `  </div>`,
-      `  <p class="rl-muted-note">No prioritized optimization actions needed for this rig.</p>`,
+      `  <p class="rl-muted-note">${cleanHtml(labels.planEmptyNote)}</p>`,
       `</section>`,
     ].join('\n');
   }
@@ -332,21 +366,21 @@ function renderDietPlanSection(report: RigLintReport): string {
           : '';
       const saveParts: string[] = [];
       if (item.startupTokensSaved > 0) {
-        saveParts.push(`-${formatInt(item.startupTokensSaved)} startup`);
+        saveParts.push(labels.planSavingsStartup(formatInt(item.startupTokensSaved)));
       }
       if (item.onDemandTokensSaved > 0) {
-        saveParts.push(`-${formatInt(item.onDemandTokensSaved)} on-demand`);
+        saveParts.push(labels.planSavingsOnDemand(formatInt(item.onDemandTokensSaved)));
       }
       const savingsBadge =
         saveParts.length > 0
-          ? `<span class="rl-savings">${cleanHtml(saveParts.join(' / '))} tok</span>`
+          ? `<span class="rl-savings">${cleanHtml(saveParts.join(' / '))} ${cleanHtml(labels.planTokUnit)}</span>`
           : '';
       return [
         `<article class="rl-plan-card">`,
         `  <div class="rl-plan-top">`,
         `    <span class="rl-rank">#${item.rank}</span>`,
         `    <span class="rl-rule-pill">${cleanHtml(item.ruleId)}</span>`,
-        `    <span class="${sevCls}">${cleanHtml(item.severity)}</span>`,
+        `    <span class="${sevCls}">${cleanHtml(getSeverityLabel(item.severity, locale))}</span>`,
         savingsBadge ? `    ${savingsBadge}` : '',
         `  </div>`,
         `  <h3>${cleanHtml(item.title)}</h3>`,
@@ -362,8 +396,8 @@ function renderDietPlanSection(report: RigLintReport): string {
   return [
     `<section class="rl-card" aria-labelledby="rl-plan-heading">`,
     `  <div class="rl-section-head">`,
-    `    <h2 id="rl-plan-heading">Ranked Diet Plan</h2>`,
-    `    <span class="rl-chip">${ordered.length} prioritized action${ordered.length === 1 ? '' : 's'}</span>`,
+    `    <h2 id="rl-plan-heading">${cleanHtml(labels.planHeading)}</h2>`,
+    `    <span class="rl-chip">${cleanHtml(labels.planSummaryChip(ordered.length))}</span>`,
     `  </div>`,
     `  <div class="rl-plan-grid">`,
     cards,
@@ -372,7 +406,8 @@ function renderDietPlanSection(report: RigLintReport): string {
   ].join('\n');
 }
 
-function renderFindingsSection(report: RigLintReport): string {
+function renderFindingsSection(report: RigLintReport, locale: ReportLocale): string {
+  const labels = getHtmlLabels(locale);
   const ordered = sortFindings(report.findings);
   const cardsHtml = ordered
     .map((f) => {
@@ -403,10 +438,10 @@ function renderFindingsSection(report: RigLintReport): string {
           : '';
       const saveChips: string[] = [];
       if (f.estimatedStartupTokensSaved > 0) {
-        saveChips.push(`-${formatInt(f.estimatedStartupTokensSaved)} startup tok`);
+        saveChips.push(labels.findingSavingsStartup(formatInt(f.estimatedStartupTokensSaved)));
       }
       if (f.estimatedOnDemandTokensSaved > 0) {
-        saveChips.push(`-${formatInt(f.estimatedOnDemandTokensSaved)} on-demand tok`);
+        saveChips.push(labels.findingSavingsOnDemand(formatInt(f.estimatedOnDemandTokensSaved)));
       }
       const savingsHtml =
         saveChips.length > 0
@@ -416,16 +451,16 @@ function renderFindingsSection(report: RigLintReport): string {
       return [
         `<article class="rl-finding rl-sev-${f.severity}" data-finding-card="1" data-severity="${cleanHtml(f.severity)}" data-pillar="${cleanHtml(f.pillar)}" data-search="${escapeHtml(searchBlob)}">`,
         `  <div class="rl-finding-head">`,
-        `    <span class="rl-badge rl-badge-${f.severity}">${cleanHtml(f.severity)}</span>`,
+        `    <span class="rl-badge rl-badge-${f.severity}">${cleanHtml(getSeverityLabel(f.severity, locale))}</span>`,
         `    <span class="rl-rule-pill">${cleanHtml(f.ruleId)}</span>`,
-        `    <span class="rl-pillar-pill">${cleanHtml(PILLAR_LABELS[f.pillar])}</span>`,
+        `    <span class="rl-pillar-pill">${cleanHtml(getPillarLabel(f.pillar, locale))}</span>`,
         `    ${savingsHtml}`,
         `  </div>`,
         `  <h3>${cleanHtml(f.title)}</h3>`,
         `  <p class="rl-finding-msg">${cleanHtml(f.message)}</p>`,
         locHtml ? `  <div class="rl-targets">${locHtml}</div>` : '',
         evidenceHtml ? `  ${evidenceHtml}` : '',
-        `  <p class="rl-suggestion"><strong>Fix:</strong> ${cleanHtml(f.suggestion)}</p>`,
+        `  <p class="rl-suggestion"><strong>${cleanHtml(labels.fixPrefix)}</strong> ${cleanHtml(f.suggestion)}</p>`,
         `</article>`,
       ]
         .filter(Boolean)
@@ -435,30 +470,34 @@ function renderFindingsSection(report: RigLintReport): string {
 
   const noFindingsNote =
     ordered.length === 0
-      ? `<p class="rl-muted-note">No findings detected. Clean rig!</p>`
-      : `<p class="rl-muted-note" id="rl-findings-empty" hidden>No findings match the active filters.</p>`;
+      ? `<p class="rl-muted-note">${cleanHtml(labels.findingsClean)}</p>`
+      : `<p class="rl-muted-note" id="rl-findings-empty" hidden>${cleanHtml(labels.findingsNoMatch)}</p>`;
+
+  const initialCount = labels.ui.findingsCountTemplate
+    .replace('{visible}', String(ordered.length))
+    .replace('{total}', String(ordered.length));
 
   return [
     `<section class="rl-card" aria-labelledby="rl-findings-heading">`,
     `  <div class="rl-section-head">`,
-    `    <h2 id="rl-findings-heading">Findings Ledger</h2>`,
-    `    <span class="rl-chip" id="rl-findings-count">${ordered.length} of ${ordered.length} findings</span>`,
+    `    <h2 id="rl-findings-heading">${cleanHtml(labels.findingsHeading)}</h2>`,
+    `    <span class="rl-chip" id="rl-findings-count">${cleanHtml(initialCount)}</span>`,
     `  </div>`,
-    `  <div class="rl-controls" role="region" aria-label="Filter findings">`,
-    `    <div class="rl-pill-group" role="group" aria-label="Severity filter">`,
-    `      <button type="button" class="rl-pill is-active" data-filter-severity="all" aria-pressed="true">All</button>`,
-    `      <button type="button" class="rl-pill" data-filter-severity="error" aria-pressed="false">Error (${report.summary.errors})</button>`,
-    `      <button type="button" class="rl-pill" data-filter-severity="warn" aria-pressed="false">Warn (${report.summary.warnings})</button>`,
-    `      <button type="button" class="rl-pill" data-filter-severity="info" aria-pressed="false">Info (${report.summary.infos})</button>`,
+    `  <div class="rl-controls" role="region" aria-label="${cleanHtml(labels.findingsFilterAria)}">`,
+    `    <div class="rl-pill-group" role="group" aria-label="${cleanHtml(labels.severityFilterAria)}">`,
+    `      <button type="button" class="rl-pill is-active" data-filter-severity="all" aria-pressed="true">${cleanHtml(labels.filterAll)}</button>`,
+    `      <button type="button" class="rl-pill" data-filter-severity="error" aria-pressed="false">${cleanHtml(labels.filterError(report.summary.errors))}</button>`,
+    `      <button type="button" class="rl-pill" data-filter-severity="warn" aria-pressed="false">${cleanHtml(labels.filterWarn(report.summary.warnings))}</button>`,
+    `      <button type="button" class="rl-pill" data-filter-severity="info" aria-pressed="false">${cleanHtml(labels.filterInfo(report.summary.infos))}</button>`,
     `    </div>`,
-    `    <div class="rl-pill-group" role="group" aria-label="Pillar filter">`,
-    `      <button type="button" class="rl-pill is-active" data-filter-pillar="all" aria-pressed="true">All Pillars</button>`,
-    `      <button type="button" class="rl-pill" data-filter-pillar="context-budget" aria-pressed="false">Context</button>`,
-    `      <button type="button" class="rl-pill" data-filter-pillar="trigger-clarity" aria-pressed="false">Triggers</button>`,
-    `      <button type="button" class="rl-pill" data-filter-pillar="rule-hygiene" aria-pressed="false">Hygiene</button>`,
-    `      <button type="button" class="rl-pill" data-filter-pillar="sync-structure" aria-pressed="false">Sync</button>`,
+    `    <div class="rl-pill-group" role="group" aria-label="${cleanHtml(labels.pillarFilterAria)}">`,
+    `      <button type="button" class="rl-pill is-active" data-filter-pillar="all" aria-pressed="true">${cleanHtml(labels.filterAllPillars)}</button>`,
+    `      <button type="button" class="rl-pill" data-filter-pillar="context-budget" aria-pressed="false">${cleanHtml(getPillarShortLabel('context-budget', locale))}</button>`,
+    `      <button type="button" class="rl-pill" data-filter-pillar="trigger-clarity" aria-pressed="false">${cleanHtml(getPillarShortLabel('trigger-clarity', locale))}</button>`,
+    `      <button type="button" class="rl-pill" data-filter-pillar="rule-hygiene" aria-pressed="false">${cleanHtml(getPillarShortLabel('rule-hygiene', locale))}</button>`,
+    `      <button type="button" class="rl-pill" data-filter-pillar="sync-structure" aria-pressed="false">${cleanHtml(getPillarShortLabel('sync-structure', locale))}</button>`,
     `    </div>`,
-    `    <input id="rl-search" class="rl-search" type="search" placeholder="Search rules, paths, evidence..." aria-label="Search findings" autocomplete="off">`,
+    `    <input id="rl-search" class="rl-search" type="search" placeholder="${cleanHtml(labels.searchPlaceholder)}" aria-label="${cleanHtml(labels.searchAria)}" autocomplete="off">`,
     `  </div>`,
     `  <div class="rl-findings-list">`,
     cardsHtml,
@@ -511,7 +550,7 @@ html, body {
   padding: 0;
   background: var(--rl-bg);
   color: var(--rl-ink);
-  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Helvetica, Arial, sans-serif;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
@@ -881,8 +920,10 @@ export function renderHtmlReport(
           username: options?.username,
         });
 
+  const locale: ReportLocale = resolveReportLocale(options?.lang, safeReport.locale ?? 'en');
+  const labels = getHtmlLabels(locale);
   const theme = options?.theme === 'dark' ? 'dark' : 'light';
-  const title = options?.title ? stripControlChars(options.title) : 'riglint Audit Report';
+  const title = options?.title ? stripControlChars(options.title) : labels.defaultTitle;
   const generatedAtRaw =
     options?.generatedAt !== undefined ? options.generatedAt : safeReport.generatedAt;
   const generatedAt = generatedAtRaw ? stripControlChars(generatedAtRaw) : null;
@@ -901,26 +942,26 @@ export function renderHtmlReport(
 
   const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${REPORT_SCRIPT_CSP_HASH}'; img-src data:; base-uri 'none'; form-action 'none';`;
 
-  const scoreSvg = renderScoreGaugeSvg(safeReport.score);
-  const taxSvg = renderContextTaxSvg(safeReport.contextTax);
-  const collisionsSvg = renderCollisionsSvg(safeReport.collisions);
+  const scoreSvg = renderScoreGaugeSvg(safeReport.score, locale);
+  const taxSvg = renderContextTaxSvg(safeReport.contextTax, locale);
+  const collisionsSvg = renderCollisionsSvg(safeReport.collisions, locale);
 
   const privacyBadge = safeReport.redacted
-    ? `<span class="rl-badge rl-badge-ok" title="Home paths and credential patterns redacted">Privacy: Redacted</span>`
-    : `<span class="rl-badge rl-badge-warn" title="Redaction disabled">Privacy: Unredacted</span>`;
+    ? `<span class="rl-badge rl-badge-ok" title="${cleanHtml(labels.privacyRedactedTitle)}">${cleanHtml(labels.privacyRedacted)}</span>`
+    : `<span class="rl-badge rl-badge-warn" title="${cleanHtml(labels.privacyUnredactedTitle)}">${cleanHtml(labels.privacyUnredacted)}</span>`;
 
   const scanNotes: string[] = [];
-  if (safeReport.scanMeta.scanTruncated) scanNotes.push('scan truncated at cap');
+  if (safeReport.scanMeta.scanTruncated) scanNotes.push(labels.scanTruncated);
   if (safeReport.scanMeta.skippedSymlinkEscapes > 0) {
-    scanNotes.push(`${safeReport.scanMeta.skippedSymlinkEscapes} symlink escape(s) skipped`);
+    scanNotes.push(labels.scanSymlinks(safeReport.scanMeta.skippedSymlinkEscapes));
   }
   if (safeReport.scanMeta.skippedTooLarge.length > 0) {
-    scanNotes.push(`${safeReport.scanMeta.skippedTooLarge.length} oversized file(s) skipped`);
+    scanNotes.push(labels.scanTooLarge(safeReport.scanMeta.skippedTooLarge.length));
   }
 
   return [
     `<!DOCTYPE html>`,
-    `<html lang="en" data-theme="${theme}">`,
+    `<html lang="${locale}" data-theme="${theme}">`,
     `<head>`,
     `  <meta charset="utf-8">`,
     `  <meta name="viewport" content="width=device-width, initial-scale=1">`,
@@ -932,64 +973,65 @@ export function renderHtmlReport(
     `  <main class="rl-wrap">`,
     `    <header class="rl-masthead">`,
     `      <div>`,
-    `        <div class="rl-brand">riglint · static agent rig auditor</div>`,
+    `        <div class="rl-brand">${cleanHtml(labels.brand)}</div>`,
     `        <h1>${escapeHtml(title)}</h1>`,
     `        <div class="rl-meta">`,
     `          <span>v${cleanHtml(safeReport.toolVersion)}</span>`,
     `          <span>·</span>`,
-    `          <span>mode: ${cleanHtml(safeReport.mode)}</span>`,
+    `          <span>${cleanHtml(labels.modePrefix)} ${cleanHtml(safeReport.mode)}</span>`,
     generatedAt ? `          <span>·</span><span>${escapeHtml(generatedAt)}</span>` : '',
     `          ${privacyBadge}`,
     `        </div>`,
     `      </div>`,
     `      <div class="rl-actions">`,
-    `        <button type="button" class="rl-btn" id="rl-theme-toggle" aria-pressed="${theme === 'dark' ? 'true' : 'false'}">${theme === 'dark' ? 'Paper Light' : 'Obsidian Dark'}</button>`,
-    `        <button type="button" class="rl-btn rl-btn-primary" id="rl-copy-plan">Copy Fix Plan</button>`,
+    `        <button type="button" class="rl-btn" id="rl-theme-toggle" aria-pressed="${theme === 'dark' ? 'true' : 'false'}">${cleanHtml(theme === 'dark' ? labels.ui.themeLight : labels.ui.themeDark)}</button>`,
+    `        <button type="button" class="rl-btn rl-btn-primary" id="rl-copy-plan">${cleanHtml(labels.ui.copyPlan)}</button>`,
     `      </div>`,
     `    </header>`,
     `    <section class="rl-copy-panel" id="rl-copy-panel" hidden>`,
     `      <div class="rl-section-head">`,
-    `        <strong>Fix Plan (select and copy)</strong>`,
-    `        <button type="button" class="rl-btn" id="rl-copy-close">Close</button>`,
+    `        <strong>${cleanHtml(labels.copyPanelTitle)}</strong>`,
+    `        <button type="button" class="rl-btn" id="rl-copy-close">${cleanHtml(labels.close)}</button>`,
     `      </div>`,
-    `      <textarea id="rl-copy-textarea" readonly aria-label="Fix plan text"></textarea>`,
+    `      <textarea id="rl-copy-textarea" readonly aria-label="${cleanHtml(labels.copyTextareaAria)}"></textarea>`,
     `    </section>`,
-    `    <section class="rl-kpis" aria-label="Key metrics">`,
+    `    <section class="rl-kpis" aria-label="${cleanHtml(labels.kpiAria)}">`,
     `      <div class="rl-kpi">`,
-    `        <div class="rl-kpi-label">Health Score</div>`,
+    `        <div class="rl-kpi-label">${cleanHtml(labels.kpiScoreLabel)}</div>`,
     `        <div class="rl-kpi-val">${Math.round(safeReport.score.total)}<span style="font-size:15px;font-weight:500;color:var(--rl-muted)">/100</span></div>`,
-    `        <div class="rl-kpi-sub">Grade ${cleanHtml(safeReport.score.grade)} · ${safeReport.summary.errors}E / ${safeReport.summary.warnings}W / ${safeReport.summary.infos}I</div>`,
+    `        <div class="rl-kpi-sub">${cleanHtml(labels.kpiScoreSub(safeReport.score.grade, safeReport.summary.errors, safeReport.summary.warnings, safeReport.summary.infos))}</div>`,
     `      </div>`,
     `      <div class="rl-kpi">`,
-    `        <div class="rl-kpi-label">Startup Context Tax</div>`,
+    `        <div class="rl-kpi-label">${cleanHtml(labels.kpiTaxLabel)}</div>`,
     `        <div class="rl-kpi-val">${formatInt(safeReport.contextTax.totalEstimatedStartupTokens)}</div>`,
-    `        <div class="rl-kpi-sub">${safeReport.contextTax.pctOf200k.toFixed(1)}% of 200k · ${formatUsd(safeReport.contextTax.estCostPer1000TurnsUncachedUsd)}/1k turns uncached</div>`,
+    `        <div class="rl-kpi-sub">${cleanHtml(labels.kpiTaxSub(safeReport.contextTax.pctOf200k.toFixed(1), formatUsd(safeReport.contextTax.estCostPer1000TurnsUncachedUsd)))}</div>`,
     `      </div>`,
     `      <div class="rl-kpi">`,
-    `        <div class="rl-kpi-label">Trigger Collisions</div>`,
+    `        <div class="rl-kpi-label">${cleanHtml(labels.kpiCollisionsLabel)}</div>`,
     `        <div class="rl-kpi-val">${safeReport.collisions.length}</div>`,
-    `        <div class="rl-kpi-sub">${collisionErrors} error · ${collisionWarns} warn · ${safeReport.summary.uniqueSkills} unique skills</div>`,
+    `        <div class="rl-kpi-sub">${cleanHtml(labels.kpiCollisionsSub(collisionErrors, collisionWarns, safeReport.summary.uniqueSkills))}</div>`,
     `      </div>`,
     `      <div class="rl-kpi">`,
-    `        <div class="rl-kpi-label">Reclaimable Tokens / Turn</div>`,
+    `        <div class="rl-kpi-label">${cleanHtml(labels.kpiReclaimLabel)}</div>`,
     `        <div class="rl-kpi-val">${formatInt(reclaimableStartup)}</div>`,
-    `        <div class="rl-kpi-sub">+${formatInt(reclaimableOnDemand)} on-demand skill tokens</div>`,
+    `        <div class="rl-kpi-sub">${cleanHtml(labels.kpiReclaimSub(formatInt(reclaimableOnDemand)))}</div>`,
     `      </div>`,
     `    </section>`,
-    `    <section class="rl-charts" aria-label="Diagnostic charts">`,
+    `    <section class="rl-charts" aria-label="${cleanHtml(labels.chartsAria)}">`,
     `      <div class="rl-chart-card">${scoreSvg}</div>`,
     `      <div class="rl-chart-card">${taxSvg}</div>`,
     `      <div class="rl-chart-card">${collisionsSvg}</div>`,
     `    </section>`,
-    renderDriftMatrixSection(safeReport.driftMatrix),
-    renderDietPlanSection(safeReport),
-    renderFindingsSection(safeReport),
+    renderDriftMatrixSection(safeReport.driftMatrix, locale),
+    renderDietPlanSection(safeReport, locale),
+    renderFindingsSection(safeReport, locale),
     `    <footer class="rl-footer">`,
-    `      <span>Generated by riglint v${cleanHtml(safeReport.toolVersion)} (100% local, zero-dependency static analysis)</span>`,
-    `      <span>${escapeHtml(scanNotes.length > 0 ? scanNotes.join(' · ') : `${safeReport.summary.instructionFiles} instructions · ${safeReport.summary.skills} skills · ${safeReport.summary.mcpServers} MCP servers`)}</span>`,
+    `      <span>${cleanHtml(labels.footerLeft(safeReport.toolVersion))}</span>`,
+    `      <span>${escapeHtml(scanNotes.length > 0 ? scanNotes.join(' · ') : labels.footerSummary(safeReport.summary.instructionFiles, safeReport.summary.skills, safeReport.summary.mcpServers))}</span>`,
     `    </footer>`,
     `  </main>`,
     `  <script type="application/json" id="riglint-data">${escapeJsonForScript(safeReport)}</script>`,
+    `  <script type="application/json" id="riglint-ui">${escapeJsonForScript(labels.ui)}</script>`,
     `  <script>${REPORT_INLINE_SCRIPT}</script>`,
     `</body>`,
     `</html>`,

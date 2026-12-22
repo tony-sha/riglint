@@ -11,6 +11,7 @@ import {
   sha256Hex,
   shortHash,
   type InstructionFile,
+  type LocaleOption,
   type McpServerRecord,
   type PresetName,
   type RigInventory,
@@ -24,6 +25,7 @@ interface PlaygroundState {
   preset: PresetName;
   activeTab: TabKey;
   theme: 'light' | 'dark';
+  lang: LocaleOption;
   baseInventory: RigInventory;
   files: Record<TabKey, string>;
   editableSkillIndex: number;
@@ -297,6 +299,7 @@ function initPlayground(): void {
     preset: initialPreset,
     activeTab: 'CLAUDE.md',
     theme: 'light',
+    lang: 'auto',
     baseInventory,
     files: loaded.files,
     editableSkillIndex: loaded.editableSkillIndex,
@@ -368,11 +371,20 @@ function initPlayground(): void {
     const { inventory, parseError } = applyVirtualFilesToInventory(state);
     errorEl.textContent = parseError ?? '';
 
-    const rawReport = auditInventory(inventory, { generatedAt: null, toolVersion: '0.1.0' });
+    const rawReport = auditInventory(inventory, {
+      lang: state.lang,
+      generatedAt: null,
+      toolVersion: '0.1.0',
+    });
     const report = redactReport(rawReport);
+    const reportLocale = report.locale ?? 'en';
     const html = renderHtmlReport(report, {
+      lang: reportLocale,
       theme: state.theme,
-      title: `riglint Report — ${state.preset}`,
+      title:
+        reportLocale === 'zh-CN'
+          ? `riglint 报告 — ${state.preset}`
+          : `riglint Report — ${state.preset}`,
       generatedAt: null,
       redact: false,
     });
@@ -439,6 +451,20 @@ function initPlayground(): void {
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
   }
+
+  document.querySelectorAll<HTMLButtonElement>('[data-lang]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const lang = btn.dataset.lang as LocaleOption | undefined;
+      if (!lang) return;
+      state.lang = lang;
+      document.querySelectorAll<HTMLButtonElement>('[data-lang]').forEach((other) => {
+        const active = other.dataset.lang === lang;
+        other.classList.toggle('is-active', active);
+        other.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      recompute();
+    });
+  });
 
   document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {

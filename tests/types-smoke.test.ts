@@ -154,6 +154,7 @@ describe('Frozen Wave-0 rule metadata & manifests', () => {
     expect(coreTsconfig.include).toEqual([
       'src/types/**/*.ts',
       'src/utils/**/*.ts',
+      'src/i18n/**/*.ts',
       'src/analyze/**/*.ts',
       'src/presets/**/*.ts',
       'src/render/**/*.ts',

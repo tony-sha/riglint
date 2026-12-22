@@ -1,5 +1,6 @@
+import { detectInventoryLocale, getPolicyDomainLabel, getRuleI18n } from '../i18n/index.js';
 import { RULE_METADATA } from '../types/index.js';
-import type { Finding, InstructionFile, RigInventory } from '../types/index.js';
+import type { Finding, InstructionFile, ReportLocale, RigInventory } from '../types/index.js';
 import { redactText, scanMarkdown, shortHash } from '../utils/index.js';
 
 type PolicyDomain =
@@ -287,7 +288,9 @@ function formatDirective(d: PolicyDirective): string {
   return `${d.polarity}(${d.value})`;
 }
 
-export function analyzeContradictions(inventory: RigInventory): Finding[] {
+export function analyzeContradictions(inventory: RigInventory, localeArg?: ReportLocale): Finding[] {
+  const locale: ReportLocale = localeArg ?? detectInventoryLocale(inventory);
+  const isZh = locale === 'zh-CN';
   const directives: PolicyDirective[] = [];
   const sortedFiles = [...inventory.instructions].sort(
     (a, b) => cmpStr(a.scope, b.scope) || cmpStr(a.agent, b.agent) || cmpStr(a.path, b.path),
@@ -312,6 +315,7 @@ export function analyzeContradictions(inventory: RigInventory): Finding[] {
   const seenConflicts = new Set<string>();
   const findings: Finding[] = [];
   const meta = RULE_METADATA['RL-CON-01'];
+  const i18n = getRuleI18n('RL-CON-01', locale);
 
   for (let i = 0; i < directives.length; i++) {
     for (let j = i + 1; j < directives.length; j++) {
@@ -333,7 +337,9 @@ export function analyzeContradictions(inventory: RigInventory): Finding[] {
       seenConflicts.add(dedupeKey);
 
       const overrideNote =
-        severity === 'info' ? ' (scoped override: project/subdirectory overrides broader rule)' : '';
+        severity === 'info'
+          ? (isZh ? '（作用域覆盖：项目或子目录覆盖了更宽泛的规则）' : ' (scoped override: project/subdirectory overrides broader rule)')
+          : '';
       const locations =
         first.file.path === second.file.path && first.line === second.line
           ? [{ path: first.file.path, line: first.line }]
@@ -347,17 +353,21 @@ export function analyzeContradictions(inventory: RigInventory): Finding[] {
         ruleId: 'RL-CON-01',
         pillar: meta.pillar,
         severity,
-        title: meta.title,
+        title: i18n.title,
         message: clip(
-          `Conflicting ${DOMAIN_LABELS[first.domain]} directives${overrideNote}: ${formatDirective(first)} in ${first.file.path}:${first.line} vs ${formatDirective(second)} in ${second.file.path}:${second.line}.`,
+          isZh
+            ? `${getPolicyDomainLabel(first.domain, locale)}策略指令冲突${overrideNote}：${first.file.path}:${first.line} 为 ${formatDirective(first)}，而 ${second.file.path}:${second.line} 为 ${formatDirective(second)}。`
+            : `Conflicting ${DOMAIN_LABELS[first.domain]} directives${overrideNote}: ${formatDirective(first)} in ${first.file.path}:${first.line} vs ${formatDirective(second)} in ${second.file.path}:${second.line}.`,
           MAX_MESSAGE_LEN,
         ),
         locations,
         evidence: clip(`${first.snippet} | ${second.snippet}`, MAX_EVIDENCE_LEN),
         suggestion:
           severity === 'info'
-            ? 'Verify the scoped override is intentional; if not, align both files on one policy.'
-            : meta.remediationSummary,
+            ? (isZh
+                ? '请确认该作用域覆盖是否符合预期；如非有意覆盖，请统一两个文件中的策略。'
+                : 'Verify the scoped override is intentional; if not, align both files on one policy.')
+            : i18n.remediationSummary,
         estimatedStartupTokensSaved: 0,
         estimatedOnDemandTokensSaved: 0,
       });

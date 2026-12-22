@@ -1,5 +1,6 @@
+import { getRuleI18n, getSeverityLabel, resolveAuditLocale } from '../i18n/index.js';
 import { RULE_METADATA } from '../types/index.js';
-import type { AuditOptions, ContextTaxBreakdown, Finding, InstructionFile, RigInventory } from '../types/index.js';
+import type { AuditOptions, ContextTaxBreakdown, Finding, InstructionFile, ReportLocale, RigInventory } from '../types/index.js';
 import { estimateTokens, redactText, scanMarkdown, shortHash } from '../utils/index.js';
 
 export const DEFAULT_MCP_TOKENS_PER_SERVER = 1800;
@@ -115,7 +116,10 @@ interface ParagraphOccurrence {
 export function analyzeTax(
   inventory: RigInventory,
   options?: AuditOptions,
+  localeArg?: ReportLocale,
 ): { contextTax: ContextTaxBreakdown; findings: Finding[] } {
+  const locale: ReportLocale = localeArg ?? resolveAuditLocale(inventory, options?.lang);
+  const isZh = locale === 'zh-CN';
   const contextTax = computeContextTax(inventory, options);
   const findings: Finding[] = [];
 
@@ -131,6 +135,7 @@ export function analyzeTax(
   // RL-TAX-01: total estimated cold-start context tax
   if (contextTax.totalEstimatedStartupTokens > warnBudget) {
     const meta = RULE_METADATA['RL-TAX-01'];
+    const i18n = getRuleI18n('RL-TAX-01', locale);
     const severity = contextTax.totalEstimatedStartupTokens > errorBudget ? 'error' : 'warn';
     const threshold = severity === 'error' ? errorBudget : warnBudget;
     const locations = inventory.instructions
@@ -156,9 +161,11 @@ export function analyzeTax(
       ruleId: 'RL-TAX-01',
       pillar: meta.pillar,
       severity,
-      title: meta.title,
+      title: i18n.title,
       message: clip(
-        `Estimated startup context is ${contextTax.totalEstimatedStartupTokens} tokens (measured ${contextTax.measuredStartupTokens} + estimated MCP ${contextTax.estimatedMcpTokens}), exceeding the ${threshold}-token ${severity} threshold (${contextTax.pctOf128k}% of 128k, ${contextTax.pctOf200k}% of 200k).`,
+        isZh
+          ? `估算启动上下文为 ${contextTax.totalEstimatedStartupTokens} tokens（实测 ${contextTax.measuredStartupTokens} + MCP 估算 ${contextTax.estimatedMcpTokens}），超出 ${threshold}-token ${getSeverityLabel(severity, locale)}阈值（占 128k 的 ${contextTax.pctOf128k}%，占 200k 的 ${contextTax.pctOf200k}%）。`
+          : `Estimated startup context is ${contextTax.totalEstimatedStartupTokens} tokens (measured ${contextTax.measuredStartupTokens} + estimated MCP ${contextTax.estimatedMcpTokens}), exceeding the ${threshold}-token ${severity} threshold (${contextTax.pctOf128k}% of 128k, ${contextTax.pctOf200k}% of 200k).`,
         MAX_MESSAGE_LEN,
       ),
       locations,
@@ -166,7 +173,7 @@ export function analyzeTax(
         `measured=${contextTax.measuredStartupTokens}, estimatedMcp=${contextTax.estimatedMcpTokens} (${contextTax.enabledMcpCount} enabled @ ${contextTax.mcpTokensPerServerAssumption}/server)`,
         MAX_EVIDENCE_LEN,
       ),
-      suggestion: meta.remediationSummary,
+      suggestion: i18n.remediationSummary,
       estimatedStartupTokensSaved: Math.max(0, contextTax.totalEstimatedStartupTokens - warnBudget),
       estimatedOnDemandTokensSaved: 0,
     });
@@ -183,6 +190,7 @@ export function analyzeTax(
     if (!isError && !isWarn) continue;
 
     const meta = RULE_METADATA['RL-TAX-02'];
+    const i18n = getRuleI18n('RL-TAX-02', locale);
     const severity = isError ? 'error' : 'warn';
     const saved = Math.max(0, file.tokens - 1500);
 
@@ -191,14 +199,16 @@ export function analyzeTax(
       ruleId: 'RL-TAX-02',
       pillar: meta.pillar,
       severity,
-      title: meta.title,
+      title: i18n.title,
       message: clip(
-        `${file.path} is always loaded and uses ${file.tokens} tokens across ${file.lines} lines (threshold: 2500 tokens / 200 lines warn, 6000 tokens error).`,
+        isZh
+          ? `${file.path} 为常驻加载文件，共 ${file.lines} 行、消耗 ${file.tokens} tokens（阈值：警告 2500 tokens / 200 行，错误 6000 tokens）。`
+          : `${file.path} is always loaded and uses ${file.tokens} tokens across ${file.lines} lines (threshold: 2500 tokens / 200 lines warn, 6000 tokens error).`,
         MAX_MESSAGE_LEN,
       ),
       locations: [{ path: file.path, line: 1, endLine: Math.max(1, file.lines) }],
       evidence: clip(`${file.tokens} tokens, ${file.lines} lines (${file.scope} ${file.agent})`, MAX_EVIDENCE_LEN),
-      suggestion: meta.remediationSummary,
+      suggestion: i18n.remediationSummary,
       estimatedStartupTokensSaved: saved,
       estimatedOnDemandTokensSaved: 0,
     });
@@ -238,6 +248,7 @@ export function analyzeTax(
     if (distinctFiles.size < 2) continue;
 
     const meta = RULE_METADATA['RL-TAX-03'];
+    const i18n = getRuleI18n('RL-TAX-03', locale);
     const paraTokens = estimateTokens(group.normalized);
     const alwaysLoadedCount = group.occurrences.filter((o) => o.file.tier === 'always-loaded').length;
     const startupSaved = alwaysLoadedCount > 1 ? Math.max(0, paraTokens * (alwaysLoadedCount - 1)) : 0;
@@ -259,14 +270,16 @@ export function analyzeTax(
       ruleId: 'RL-TAX-03',
       pillar: meta.pillar,
       severity: 'warn',
-      title: meta.title,
+      title: i18n.title,
       message: clip(
-        `Identical paragraph (~${paraTokens} tokens, hash ${hash}) appears in ${distinctFiles.size} instruction files: ${lineSummary}.`,
+        isZh
+          ? `相同段落（约 ${paraTokens} tokens，哈希 ${hash}）出现在 ${distinctFiles.size} 个指令文件中：${lineSummary}。`
+          : `Identical paragraph (~${paraTokens} tokens, hash ${hash}) appears in ${distinctFiles.size} instruction files: ${lineSummary}.`,
         MAX_MESSAGE_LEN,
       ),
       locations,
       evidence: clip(`[${hash}] ${preview}`, MAX_EVIDENCE_LEN),
-      suggestion: meta.remediationSummary,
+      suggestion: i18n.remediationSummary,
       estimatedStartupTokensSaved: startupSaved,
       estimatedOnDemandTokensSaved: onDemandSaved,
     });
@@ -275,6 +288,7 @@ export function analyzeTax(
   // RL-TAX-04: high enabled MCP count (>6 warn / >12 error)
   if (contextTax.enabledMcpCount > 6) {
     const meta = RULE_METADATA['RL-TAX-04'];
+    const i18n = getRuleI18n('RL-TAX-04', locale);
     const severity = contextTax.enabledMcpCount > 12 ? 'error' : 'warn';
     const enabledPaths = Array.from(
       new Set(inventory.mcpServers.filter((m) => m.enabled).map((m) => m.sourceFile)),
@@ -287,9 +301,11 @@ export function analyzeTax(
       ruleId: 'RL-TAX-04',
       pillar: meta.pillar,
       severity,
-      title: meta.title,
+      title: i18n.title,
       message: clip(
-        `${contextTax.enabledMcpCount} enabled MCP servers add ~${contextTax.estimatedMcpTokens} estimated startup tokens (@${contextTax.mcpTokensPerServerAssumption}/server). Clients using lazy/deferred MCP tool loading incur lower cold-start tax.`,
+        isZh
+          ? `已启用 ${contextTax.enabledMcpCount} 个 MCP 服务，估算增加约 ${contextTax.estimatedMcpTokens} 启动 tokens（按 ${contextTax.mcpTokensPerServerAssumption}/服务）。支持延迟/按需加载工具的客户端冷启动开销更低。`
+          : `${contextTax.enabledMcpCount} enabled MCP servers add ~${contextTax.estimatedMcpTokens} estimated startup tokens (@${contextTax.mcpTokensPerServerAssumption}/server). Clients using lazy/deferred MCP tool loading incur lower cold-start tax.`,
         MAX_MESSAGE_LEN,
       ),
       locations,
@@ -297,7 +313,7 @@ export function analyzeTax(
         `enabled=${contextTax.enabledMcpCount}, disabled=${contextTax.disabledMcpCount}, estTokens=${contextTax.estimatedMcpTokens}`,
         MAX_EVIDENCE_LEN,
       ),
-      suggestion: meta.remediationSummary,
+      suggestion: i18n.remediationSummary,
       estimatedStartupTokensSaved: saved,
       estimatedOnDemandTokensSaved: 0,
     });
@@ -315,20 +331,23 @@ export function analyzeTax(
 
     if (skill.description.length > 350 || skill.metaTokens > 120) {
       const meta = RULE_METADATA['RL-TAX-05'];
+      const i18n = getRuleI18n('RL-TAX-05', locale);
       const label = skill.name || skill.dirName;
       findings.push({
         id: shortHash(`RL-TAX-05:${skill.path}:${label}`),
         ruleId: 'RL-TAX-05',
         pillar: meta.pillar,
         severity: 'warn',
-        title: meta.title,
+        title: i18n.title,
         message: clip(
-          `Skill "${label}" description uses ${skill.description.length} chars / ${skill.metaTokens} startup metadata tokens (limit: 350 chars or 120 tokens).`,
+          isZh
+            ? `技能 "${label}" 的描述占用 ${skill.description.length} 字符 / ${skill.metaTokens} 启动元数据 tokens（上限：350 字符或 120 tokens）。`
+            : `Skill "${label}" description uses ${skill.description.length} chars / ${skill.metaTokens} startup metadata tokens (limit: 350 chars or 120 tokens).`,
           MAX_MESSAGE_LEN,
         ),
         locations: [{ path: skill.path, line: 1 }],
         evidence: clip(redactText(skill.description.replace(/\s+/g, ' ').trim()), MAX_EVIDENCE_LEN),
-        suggestion: meta.remediationSummary,
+        suggestion: i18n.remediationSummary,
         estimatedStartupTokensSaved: Math.max(0, skill.metaTokens - 60),
         estimatedOnDemandTokensSaved: 0,
       });

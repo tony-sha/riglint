@@ -1,5 +1,6 @@
+import { detectInventoryLocale, getRuleI18n, getScopeLabel } from '../i18n/index.js';
 import { RULE_METADATA } from '../types/index.js';
-import type { AgentId, AssetScope, DriftMatrixRow, Finding, McpServerRecord, RigInventory, SkillRecord } from '../types/index.js';
+import type { AgentId, AssetScope, DriftMatrixRow, Finding, McpServerRecord, ReportLocale, RigInventory, SkillRecord } from '../types/index.js';
 import { shortHash } from '../utils/index.js';
 
 const MAX_MESSAGE_LEN = 320;
@@ -73,10 +74,12 @@ function computeDifferingFiles(copies: readonly SkillRecord[]): string[] {
   return differing;
 }
 
-export function analyzeSkillsAndDrift(inventory: RigInventory): {
+export function analyzeSkillsAndDrift(inventory: RigInventory, localeArg?: ReportLocale): {
   driftMatrix: DriftMatrixRow[];
   findings: Finding[];
 } {
+  const locale: ReportLocale = localeArg ?? detectInventoryLocale(inventory);
+  const isZh = locale === 'zh-CN';
   const findings: Finding[] = [];
   const driftMatrix: DriftMatrixRow[] = [];
 
@@ -98,19 +101,22 @@ export function analyzeSkillsAndDrift(inventory: RigInventory): {
       if (!seenDirMismatch.has(dmKey)) {
         seenDirMismatch.add(dmKey);
         const meta = RULE_METADATA['RL-SKL-04'];
+        const i18n = getRuleI18n('RL-SKL-04', locale);
         findings.push({
           id: shortHash(`RL-SKL-04:${skill.path}:${skill.dirName}:${skill.name}`),
           ruleId: 'RL-SKL-04',
           pillar: meta.pillar,
           severity: 'info',
-          title: meta.title,
+          title: i18n.title,
           message: clip(
-            `Skill directory "${skill.dirName}" does not match frontmatter name "${skill.name}".`,
+            isZh
+              ? `技能目录名 "${skill.dirName}" 与 frontmatter 中的 name "${skill.name}" 不一致。`
+              : `Skill directory "${skill.dirName}" does not match frontmatter name "${skill.name}".`,
             MAX_MESSAGE_LEN,
           ),
           locations: [{ path: skill.path, line: 1 }],
           evidence: clip(`dirName=${skill.dirName}, name=${skill.name}`, MAX_EVIDENCE_LEN),
-          suggestion: meta.remediationSummary,
+          suggestion: i18n.remediationSummary,
           estimatedStartupTokensSaved: 0,
           estimatedOnDemandTokensSaved: 0,
         });
@@ -121,32 +127,51 @@ export function analyzeSkillsAndDrift(inventory: RigInventory): {
     seenRealpath.add(rpKey);
 
     // RL-SKL-01: frontmatter missing / invalid / empty name or description / slug check
-    const fmIssues: string[] = [];
+    // Keep language-independent canonical keys for deterministic Finding.id across locales.
+    const fmIssueKeys: string[] = [];
+    const fmIssuesDisplay: string[] = [];
     if (!skill.hasFrontmatter) {
-      fmIssues.push('missing YAML frontmatter');
+      fmIssueKeys.push('missing YAML frontmatter');
+      fmIssuesDisplay.push(isZh ? '缺少 YAML frontmatter' : 'missing YAML frontmatter');
     } else if (!skill.frontmatterValid) {
-      fmIssues.push('invalid YAML frontmatter');
+      fmIssueKeys.push('invalid YAML frontmatter');
+      fmIssuesDisplay.push(isZh ? 'YAML frontmatter 格式无效' : 'invalid YAML frontmatter');
     } else {
-      if (!skill.name || !skill.name.trim()) fmIssues.push('missing required "name" field');
-      else if (!SLUG_RE.test(skill.name.trim())) {
-        fmIssues.push(`invalid name slug "${skill.name}" (expected lowercase kebab-case)`);
+      if (!skill.name || !skill.name.trim()) {
+        fmIssueKeys.push('missing required "name" field');
+        fmIssuesDisplay.push(isZh ? '缺少必填字段 "name"' : 'missing required "name" field');
+      } else if (!SLUG_RE.test(skill.name.trim())) {
+        fmIssueKeys.push(`invalid name slug "${skill.name}" (expected lowercase kebab-case)`);
+        fmIssuesDisplay.push(
+          isZh
+            ? `name 格式无效 "${skill.name}"（应为小写 kebab-case）`
+            : `invalid name slug "${skill.name}" (expected lowercase kebab-case)`,
+        );
       }
       if (!skill.description || !skill.description.trim()) {
-        fmIssues.push('missing required "description" field');
+        fmIssueKeys.push('missing required "description" field');
+        fmIssuesDisplay.push(isZh ? '缺少必填字段 "description"' : 'missing required "description" field');
       }
     }
-    if (fmIssues.length > 0) {
+    if (fmIssueKeys.length > 0) {
       const meta = RULE_METADATA['RL-SKL-01'];
+      const i18n = getRuleI18n('RL-SKL-01', locale);
+      const joinSep = isZh ? '；' : '; ';
       findings.push({
-        id: shortHash(`RL-SKL-01:${skill.path}:${fmIssues.join('|')}`),
+        id: shortHash(`RL-SKL-01:${skill.path}:${fmIssueKeys.join('|')}`),
         ruleId: 'RL-SKL-01',
         pillar: meta.pillar,
         severity: 'error',
-        title: meta.title,
-        message: clip(`Skill "${label}" has invalid SKILL.md frontmatter: ${fmIssues.join('; ')}.`, MAX_MESSAGE_LEN),
+        title: i18n.title,
+        message: clip(
+          isZh
+            ? `技能 "${label}" 的 SKILL.md frontmatter 无效：${fmIssuesDisplay.join(joinSep)}。`
+            : `Skill "${label}" has invalid SKILL.md frontmatter: ${fmIssuesDisplay.join(joinSep)}.`,
+          MAX_MESSAGE_LEN,
+        ),
         locations: [{ path: skill.path, line: 1 }],
-        evidence: clip(fmIssues.join('; '), MAX_EVIDENCE_LEN),
-        suggestion: meta.remediationSummary,
+        evidence: clip(fmIssuesDisplay.join(joinSep), MAX_EVIDENCE_LEN),
+        suggestion: i18n.remediationSummary,
         estimatedStartupTokensSaved: 0,
         estimatedOnDemandTokensSaved: 0,
       });
@@ -155,19 +180,22 @@ export function analyzeSkillsAndDrift(inventory: RigInventory): {
     // RL-SKL-02: monolithic SKILL.md (>300 lines or >3500 tokens without references/)
     if (!skill.hasReferences && (skill.bodyLineCount > 300 || skill.bodyTokens > 3500)) {
       const meta = RULE_METADATA['RL-SKL-02'];
+      const i18n = getRuleI18n('RL-SKL-02', locale);
       findings.push({
         id: shortHash(`RL-SKL-02:${skill.path}`),
         ruleId: 'RL-SKL-02',
         pillar: meta.pillar,
         severity: 'warn',
-        title: meta.title,
+        title: i18n.title,
         message: clip(
-          `Skill "${label}" body is monolithic (${skill.bodyLineCount} lines, ~${skill.bodyTokens} tokens) with no references/ directory for progressive disclosure.`,
+          isZh
+            ? `技能 "${label}" 正文过于臃肿（${skill.bodyLineCount} 行，约 ${skill.bodyTokens} tokens），且未拆分到 references/ 目录以支持渐进式加载。`
+            : `Skill "${label}" body is monolithic (${skill.bodyLineCount} lines, ~${skill.bodyTokens} tokens) with no references/ directory for progressive disclosure.`,
           MAX_MESSAGE_LEN,
         ),
         locations: [{ path: skill.path, line: 1, endLine: Math.max(1, skill.bodyLineCount) }],
         evidence: clip(`${skill.bodyLineCount} lines, ${skill.bodyTokens} tokens, hasReferences=false`, MAX_EVIDENCE_LEN),
-        suggestion: meta.remediationSummary,
+        suggestion: i18n.remediationSummary,
         estimatedStartupTokensSaved: 0,
         estimatedOnDemandTokensSaved: Math.max(0, skill.bodyTokens - 1500),
       });
@@ -188,19 +216,22 @@ export function analyzeSkillsAndDrift(inventory: RigInventory): {
       const referenced = body.includes(bf.relPath) || (base.length > 0 && body.includes(base));
       if (!referenced) {
         const meta = RULE_METADATA['RL-SKL-03'];
+        const i18n = getRuleI18n('RL-SKL-03', locale);
         findings.push({
           id: shortHash(`RL-SKL-03:${skill.path}:${bf.relPath}`),
           ruleId: 'RL-SKL-03',
           pillar: meta.pillar,
           severity: 'info',
-          title: meta.title,
+          title: i18n.title,
           message: clip(
-            `Bundled file "${bf.relPath}" inside skill "${label}" is not referenced in SKILL.md.`,
+            isZh
+              ? `技能 "${label}" 中的附属文件 "${bf.relPath}" 未在 SKILL.md 中引用。`
+              : `Bundled file "${bf.relPath}" inside skill "${label}" is not referenced in SKILL.md.`,
             MAX_MESSAGE_LEN,
           ),
           locations: [{ path: `${skill.skillDirPath}/${bf.relPath}` }],
           evidence: clip(`unreferenced: ${bf.relPath}`, MAX_EVIDENCE_LEN),
-          suggestion: meta.remediationSummary,
+          suggestion: i18n.remediationSummary,
           estimatedStartupTokensSaved: 0,
           estimatedOnDemandTokensSaved: 0,
         });
@@ -313,19 +344,24 @@ export function analyzeSkillsAndDrift(inventory: RigInventory): {
 
     if (status === 'drifted') {
       const meta = RULE_METADATA['RL-DRF-01'];
+      const i18n = getRuleI18n('RL-DRF-01', locale);
       const agentSummary = agentRecords
         .map((r) => `${r.agent}(${r.contentHash.slice(0, 8)})`)
         .join(', ');
       const diffNote =
-        differingFiles.length > 0 ? ` Differing files: ${differingFiles.slice(0, 4).join(', ')}.` : '';
+        differingFiles.length > 0
+          ? (isZh ? ` 差异文件：${differingFiles.slice(0, 4).join(', ')}。` : ` Differing files: ${differingFiles.slice(0, 4).join(', ')}.`)
+          : '';
       findings.push({
         id: shortHash(`RL-DRF-01:${scope}:${skillName}`),
         ruleId: 'RL-DRF-01',
         pillar: meta.pillar,
         severity: 'warn',
-        title: meta.title,
+        title: i18n.title,
         message: clip(
-          `Skill "${skillName}" (${scope}) has drifted across ${uniqueRealpathRecords.length} distinct copies: ${agentSummary}.${diffNote}`,
+          isZh
+            ? `技能 "${skillName}"（${getScopeLabel(scope, locale)}）在 ${uniqueRealpathRecords.length} 个独立副本间发生漂移：${agentSummary}。${diffNote}`
+            : `Skill "${skillName}" (${scope}) has drifted across ${uniqueRealpathRecords.length} distinct copies: ${agentSummary}.${diffNote}`,
           MAX_MESSAGE_LEN,
         ),
         locations: agentRecords.map((r) => ({ path: r.path, line: 1 })),
@@ -333,7 +369,7 @@ export function analyzeSkillsAndDrift(inventory: RigInventory): {
           differingFiles.length > 0 ? `diff=[${differingFiles.join(', ')}]` : agentSummary,
           MAX_EVIDENCE_LEN,
         ),
-        suggestion: meta.remediationSummary,
+        suggestion: i18n.remediationSummary,
         estimatedStartupTokensSaved: 0,
         estimatedOnDemandTokensSaved: 0,
       });
@@ -344,6 +380,7 @@ export function analyzeSkillsAndDrift(inventory: RigInventory): {
   const activeGlobalRoots = [...new Set(inventory.activeGlobalSkillRoots)].sort(cmpStr);
   if (activeGlobalRoots.length >= 2) {
     const meta = RULE_METADATA['RL-DRF-02'];
+    const i18n = getRuleI18n('RL-DRF-02', locale);
     const globalRootPaths = Array.from(
       new Set(inventory.skills.filter((s) => s.scope === 'global').map((s) => {
         const idx = s.skillDirPath.lastIndexOf('/');
@@ -360,14 +397,16 @@ export function analyzeSkillsAndDrift(inventory: RigInventory): {
       ruleId: 'RL-DRF-02',
       pillar: meta.pillar,
       severity: 'info',
-      title: meta.title,
+      title: i18n.title,
       message: clip(
-        `${activeGlobalRoots.length} global skill roots are active simultaneously (${activeGlobalRoots.join(', ')}). Consolidate into one canonical directory and symlink other agent roots to prevent drift.`,
+        isZh
+          ? `同时存在 ${activeGlobalRoots.length} 个活跃的全局技能目录（${activeGlobalRoots.join(', ')}）。建议收敛到单一权威目录并软链到其他 Agent 根目录以防漂移。`
+          : `${activeGlobalRoots.length} global skill roots are active simultaneously (${activeGlobalRoots.join(', ')}). Consolidate into one canonical directory and symlink other agent roots to prevent drift.`,
         MAX_MESSAGE_LEN,
       ),
       locations,
       evidence: clip(`activeGlobalSkillRoots=[${activeGlobalRoots.join(', ')}]`, MAX_EVIDENCE_LEN),
-      suggestion: meta.remediationSummary,
+      suggestion: i18n.remediationSummary,
       estimatedStartupTokensSaved: 0,
       estimatedOnDemandTokensSaved: 0,
     });
@@ -393,15 +432,20 @@ export function analyzeSkillsAndDrift(inventory: RigInventory): {
     if (distinctFiles.length < 2 && distinctHashes.size < 2) continue;
 
     const meta = RULE_METADATA['RL-DRF-03'];
-    const kind = distinctHashes.size > 1 ? 'divergent definitions' : 'duplicate declarations';
+    const i18n = getRuleI18n('RL-DRF-03', locale);
+    const kind = isZh
+      ? (distinctHashes.size > 1 ? '存在不一致定义' : '存在重复声明')
+      : (distinctHashes.size > 1 ? 'divergent definitions' : 'duplicate declarations');
     findings.push({
       id: shortHash(`RL-DRF-03:${name}:${distinctFiles.join('|')}`),
       ruleId: 'RL-DRF-03',
       pillar: meta.pillar,
       severity: 'warn',
-      title: meta.title,
+      title: i18n.title,
       message: clip(
-        `MCP server "${name}" has ${kind} across ${distinctFiles.length} config file(s): ${distinctFiles.join(', ')}.`,
+        isZh
+          ? `MCP 服务 "${name}" 在 ${distinctFiles.length} 个配置文件中${kind}：${distinctFiles.join(', ')}。`
+          : `MCP server "${name}" has ${kind} across ${distinctFiles.length} config file(s): ${distinctFiles.join(', ')}.`,
         MAX_MESSAGE_LEN,
       ),
       locations: distinctFiles.map((p) => ({ path: p })),
@@ -409,7 +453,7 @@ export function analyzeSkillsAndDrift(inventory: RigInventory): {
         entries.map((e) => `${e.agent}:${e.scope}(${e.configHash.slice(0, 8)})`).join(', '),
         MAX_EVIDENCE_LEN,
       ),
-      suggestion: meta.remediationSummary,
+      suggestion: i18n.remediationSummary,
       estimatedStartupTokensSaved: 0,
       estimatedOnDemandTokensSaved: 0,
     });

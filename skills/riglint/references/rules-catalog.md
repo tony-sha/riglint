@@ -77,7 +77,8 @@ riglint mcp [--output-dir <dir>]
 | `--strict` / `--fail-on <error\|warn>` | Exit `2` in CI when matching findings exist. |
 | `--min-score <0-100>` | Exit `2` when total score is below threshold. |
 | `--max-startup-tokens <n>` | Override `RL-TAX-01` startup token warn threshold. |
-| `--deterministic` | Omit wall-clock timestamp for byte-identical output. |
+| `--lang <auto\|en\|zh-CN>` | Report language (`auto` detects input content; `zh-TW`/`zh-HK` map to Simplified `zh-CN`). |
+| `--deterministic` | Omit wall-clock timestamp (and ignore `RIGLINT_LANG`/`LC_ALL`/`LANG`) for byte-identical output. |
 | `--no-color` | Disable ANSI colors in terminal output. |
 | `--no-redact` | Permitted only for local terminal display; hard-rejected on exports and MCP. |
 

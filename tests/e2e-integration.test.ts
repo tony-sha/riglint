@@ -27,7 +27,7 @@ describe('E2E integration, security boundaries & dogfooding', () => {
   });
 
   it('src/index.ts and browser-safe modules have zero node:* imports', () => {
-    const checkDirs = ['src/types', 'src/utils', 'src/analyze', 'src/presets', 'src/render', 'src/format'];
+    const checkDirs = ['src/types', 'src/utils', 'src/i18n', 'src/analyze', 'src/presets', 'src/render', 'src/format'];
     const files: string[] = [path.join(REPO_ROOT, 'src/index.ts')];
     for (const d of checkDirs) {
       const full = path.join(REPO_ROOT, d);

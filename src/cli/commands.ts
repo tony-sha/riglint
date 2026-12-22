@@ -8,9 +8,14 @@ import { auditInventory } from '../analyze/index.js';
 import { scanRig, scanSkillDir } from '../discover/index.js';
 import { formatMarkdownReport, formatSarifReport, formatTerminalReport } from '../format/index.js';
 import { startMcpStdioServer } from '../mcp/index.js';
+import {
+  collectInventoryLocaleTexts,
+  detectLocaleStatsFromTexts,
+  normalizeLocaleOption,
+} from '../i18n/index.js';
 import { getPresetInventory } from '../presets/index.js';
 import { renderHtmlReport } from '../render/index.js';
-import type { AuditOptions, RedactOptions, RigInventory, RigLintReport } from '../types/index.js';
+import type { AuditOptions, RedactOptions, ReportLocale, RigInventory, RigLintReport } from '../types/index.js';
 import { redactReport } from '../utils/index.js';
 import { CliArgError, formatHelpText, parseCliArgs, type ParsedCliArgs } from './args.js';
 
@@ -82,8 +87,38 @@ function writeFileSafe(filePath: string, content: string): void {
   fs.writeFileSync(resolved, content, { encoding: 'utf8' });
 }
 
-function buildAuditOptions(args: ParsedCliArgs, version: string): AuditOptions {
+function resolveCliLocale(
+  args: ParsedCliArgs,
+  inventory: RigInventory,
+  env: Record<string, string | undefined>,
+): ReportLocale {
+  // Exact CLI precedence (design-v2 §1.3):
+  // explicit --lang > RIGLINT_LANG (ignored when --deterministic) > content detection > LC_ALL/LANG starting with zh (ignored when --deterministic) > "en"
+  if (args.lang !== null && args.lang !== 'auto') {
+    return args.lang;
+  }
+  if (!args.deterministic && env.RIGLINT_LANG && env.RIGLINT_LANG.trim() !== '') {
+    const envLang = normalizeLocaleOption(env.RIGLINT_LANG);
+    if (envLang !== 'auto') {
+      return envLang;
+    }
+  }
+  const stats = detectLocaleStatsFromTexts(collectInventoryLocaleTexts(inventory));
+  if (stats.cjkChars > 0 || stats.latinLetters > 0) {
+    return stats.locale;
+  }
+  if (!args.deterministic) {
+    const sysLocale = (env.LC_ALL || env.LANG || '').trim().toLowerCase();
+    if (sysLocale.startsWith('zh')) {
+      return 'zh-CN';
+    }
+  }
+  return 'en';
+}
+
+function buildAuditOptions(args: ParsedCliArgs, version: string, locale: ReportLocale): AuditOptions {
   const opts: AuditOptions = {
+    lang: locale,
     generatedAt: args.deterministic ? null : new Date().toISOString(),
     toolVersion: version,
   };
@@ -196,15 +231,31 @@ export async function runCli(argv: readonly string[], customIo?: Partial<CliIo>)
     return 1;
   }
 
-  const auditOptions = buildAuditOptions(args, version);
+  let resolvedLocale: ReportLocale;
+  try {
+    resolvedLocale = resolveCliLocale(args, inventory, io.env);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    io.stderr(`riglint error: ${message}\n`);
+    return 1;
+  }
+
+  const auditOptions = buildAuditOptions(args, version, resolvedLocale);
   const rawReport = auditInventory(inventory, auditOptions);
   const redactOpts = getLocalRedactOptions(inventory);
   const redactedReport = redactReport(rawReport, redactOpts);
 
   try {
     if (args.htmlPath !== null) {
+      const defaultTitle =
+        resolvedLocale === 'zh-CN' ? 'riglint 配置审计报告' : 'riglint Audit Report';
       const html = renderHtmlReport(redactedReport, {
-        title: args.presetName ? `riglint Report — ${args.presetName}` : 'riglint Audit Report',
+        lang: resolvedLocale,
+        title: args.presetName
+          ? (resolvedLocale === 'zh-CN'
+              ? `riglint 报告 — ${args.presetName}`
+              : `riglint Report — ${args.presetName}`)
+          : defaultTitle,
         generatedAt: auditOptions.generatedAt ?? null,
         redact: false, // already redacted above
       });
@@ -217,7 +268,7 @@ export async function runCli(argv: readonly string[], customIo?: Partial<CliIo>)
       );
     }
     if (args.sarifOutPath !== null) {
-      const sarif = formatSarifReport(redactedReport, { redact: false });
+      const sarif = formatSarifReport(redactedReport, { lang: resolvedLocale, redact: false });
       writeFileSafe(path.resolve(io.cwd, args.sarifOutPath), `${sarif}\n`);
     }
   } catch (err) {
@@ -229,14 +280,15 @@ export async function runCli(argv: readonly string[], customIo?: Partial<CliIo>)
   if (args.json) {
     io.stdout(`${JSON.stringify(redactedReport, null, 2)}\n`);
   } else if (args.markdown) {
-    io.stdout(`${formatMarkdownReport(redactedReport, { redact: false, showPlan: args.plan })}\n`);
+    io.stdout(`${formatMarkdownReport(redactedReport, { lang: resolvedLocale, redact: false, showPlan: args.plan })}\n`);
   } else if (args.sarif) {
-    io.stdout(`${formatSarifReport(redactedReport, { redact: false })}\n`);
+    io.stdout(`${formatSarifReport(redactedReport, { lang: resolvedLocale, redact: false })}\n`);
   } else {
     const colorDisabled = args.noColor || !io.isTty || Boolean(io.env.NO_COLOR);
     const displayReport = args.redact ? redactedReport : rawReport;
     io.stdout(
       `${formatTerminalReport(displayReport, {
+        lang: resolvedLocale,
         color: !colorDisabled,
         redact: false,
         showPlan: args.plan,

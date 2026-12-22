@@ -1,5 +1,6 @@
 // Zero-dependency CLI argument parser for riglint
 
+import { normalizeLocaleOption, type NormalizedLocaleOption } from '../i18n/index.js';
 import { PRESET_NAMES, type PresetName } from '../presets/index.js';
 
 export type CliCommand = 'scan' | 'plan' | 'skill-check' | 'mcp' | 'preset' | 'help' | 'version';
@@ -25,6 +26,7 @@ export interface ParsedCliArgs {
   deterministic: boolean;
   noColor: boolean;
   outputDir: string | null;
+  lang: NormalizedLocaleOption | null;
   help: boolean;
   version: boolean;
 }
@@ -104,6 +106,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     deterministic: false,
     noColor: false,
     outputDir: null,
+    lang: null,
     help: false,
     version: false,
   };
@@ -202,6 +205,15 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       case '--output-dir':
         result.outputDir = getVal();
         break;
+      case '--lang': {
+        const rawLang = getVal();
+        try {
+          result.lang = normalizeLocaleOption(rawLang);
+        } catch (err) {
+          throw new CliArgError(err instanceof Error ? err.message : String(err));
+        }
+        break;
+      }
       default:
         if (flag.startsWith('-') && flag !== '-') {
           throw new CliArgError(`Unknown flag: ${flag}`);
@@ -329,6 +341,7 @@ export function formatHelpText(version: string): string {
     '  --deterministic               Omit wall-clock timestamp for byte-identical output',
     '  --no-color                    Disable ANSI colors in terminal output',
     '  --output-dir <dir>            Allowlist write directory for MCP export tool',
+    '  --lang <auto|en|zh-CN>        Report language (auto detects input; zh-TW/zh-HK map to zh-CN)',
     '  -v, --version                 Print version and exit',
     '  -h, --help                    Print this help text and exit',
     '',

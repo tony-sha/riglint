@@ -1,4 +1,8 @@
+export type ReportLocale = 'en' | 'zh-CN';
+export type LocaleOption = 'auto' | 'en' | 'zh-CN' | 'zh';
+
 export interface AuditOptions {
+  lang?: LocaleOption;
   maxStartupTokensWarn?: number;
   maxStartupTokensError?: number;
   mcpTokensPerServer?: number;
@@ -14,6 +18,7 @@ export interface RedactOptions {
 }
 
 export interface RenderHtmlOptions {
+  lang?: LocaleOption;
   theme?: 'light' | 'dark';
   title?: string;
   generatedAt?: string | null;
@@ -23,6 +28,7 @@ export interface RenderHtmlOptions {
 }
 
 export interface FormatOptions {
+  lang?: LocaleOption;
   color?: boolean;
   redact?: boolean;
   homeDirs?: string[];

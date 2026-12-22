@@ -1,9 +1,11 @@
 // SARIF 2.1.0 JSON formatter (browser-safe ES2022, deterministic rule ordering)
 
+import { getRuleI18n, resolveReportLocale } from '../i18n/index.js';
 import { RULE_METADATA } from '../types/index.js';
 import type {
   Finding,
   FormatOptions,
+  ReportLocale,
   RigLintReport,
   RuleId,
   Severity,
@@ -52,17 +54,19 @@ export function formatSarifReport(
           username: options?.username,
         });
 
+  const locale: ReportLocale = resolveReportLocale(options?.lang, safeReport.locale ?? 'en');
   const sortedRuleIds = (Object.keys(RULE_METADATA) as RuleId[]).sort(cmpCodeUnit);
   const ruleIndexMap = new Map<RuleId, number>();
   const rules = sortedRuleIds.map((ruleId, idx) => {
     ruleIndexMap.set(ruleId, idx);
     const meta = RULE_METADATA[ruleId];
+    const i18n = getRuleI18n(ruleId, locale);
     return {
       id: meta.id,
       name: meta.id.replace(/-/g, ''),
-      shortDescription: { text: meta.title },
-      fullDescription: { text: meta.shortDescription },
-      help: { text: meta.remediationSummary },
+      shortDescription: { text: i18n.title },
+      fullDescription: { text: i18n.shortDescription },
+      help: { text: i18n.remediationSummary },
       defaultConfiguration: { level: mapSeverity(meta.defaultSeverity) },
       properties: {
         pillar: meta.pillar,

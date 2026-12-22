@@ -190,6 +190,7 @@ export function redactReport(report: RigLintReport, opts?: RedactOptions): RigLi
     toolVersion: report.toolVersion,
     generatedAt: report.generatedAt,
     redacted: true,
+    ...(report.locale !== undefined ? { locale: report.locale } : {}),
     mode: report.mode,
     summary: { ...report.summary },
     score: {
