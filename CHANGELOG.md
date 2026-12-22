@@ -2,6 +2,15 @@
 
 All notable changes to `riglint` are documented in this file.
 
+## [0.1.1] - 2026-12-22
+
+### Added
+- **Input-language-adaptive `en` & `zh-CN` reports (`src/i18n/`)**: Pure browser-safe ES2022 locale normalization (`auto`, `en`/`en-US`/`en-GB`, `zh`/`zh-CN`/`zh-Hans`/`zh-TW`/`zh-HK` -> `zh-CN`), prose-only content auto-detection (stripping code fences, inline code, URLs, and YAML keys), and full `en` + `zh-CN` dictionaries across all 4 pillars, 18 rules, Diet Plan, 3 SVG charts, HTML report, terminal, Markdown, and SARIF 2.1.0.
+- **Language-independent fingerprints**: `Finding.id` and SARIF `partialFingerprints` remain byte-identical between `en` and `zh-CN` (including `RL-SKL-01`).
+- **CJK SVG display-width safety (`src/render/svg-charts.ts`)**: East Asian width-aware truncation (`truncateDisplayWidth`) for collision pairs (`56` units) and shared terms (`76` units), concise `zh-CN` MCP legend and grade pill, and tightened CJK `letter-spacing`.
+- **Separate `#riglint-ui` JSON & CSP sync (`src/render/html-report.ts`, `site/index.html`)**: Keeps `#riglint-data` pure `RigLintReport` JSON and moves dynamic JS UI labels into `#riglint-ui`, with updated static `REPORT_SCRIPT_CSP_HASH` (`'sha256-1xQSWlS4ZeEVj50NS7HbQtHCi3lcHNmX6AOIMxIMXYY='`).
+- **CLI, MCP, Pi, Playground & Skill language controls**: Added `--lang <auto|en|zh-CN>` on CLI (exact precedence with env ignored under `--deterministic`), optional `lang` enum on all 4 MCP/Pi tools (zero env reading), `Auto / EN / 中文` Playground selector with live sandboxed iframe switching, and Language Matching Rule in `skills/riglint/SKILL.md` body.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

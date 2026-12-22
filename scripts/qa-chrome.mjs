@@ -351,7 +351,7 @@ const locales = ['en', 'zh-CN'];
 const presetHtml = new Map();
 for (const locale of locales) {
   for (const name of presets) {
-    const report = redactReport(auditInventory(getPresetInventory(name), { lang: locale, generatedAt: null, toolVersion: '0.1.0' }));
+    const report = redactReport(auditInventory(getPresetInventory(name), { lang: locale, generatedAt: null, toolVersion: '0.1.1' }));
     const title = locale === 'zh-CN' ? `riglint 报告 — ${name}` : `riglint — ${name}`;
     presetHtml.set(`${locale}/${name}`, renderHtmlReport(report, { lang: locale, title, generatedAt: null, redact: false }));
   }
