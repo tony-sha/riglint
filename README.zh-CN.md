@@ -89,6 +89,12 @@ riglint mcp [--output-dir <dir>]        # 启动双帧协议 stdio MCP 服务
 
 ---
 
+## 相关开源工具
+
+- **[PressPlot](https://github.com/tony-sha/pressplot)** — 零依赖出版级 SVG 图表、定制信息图与多图 HTML 报告引擎。
+
+---
+
 ## 开源协议
 
 MIT © 2026 [tony-sha](https://github.com/tony-sha)

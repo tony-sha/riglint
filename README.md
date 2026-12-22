@@ -137,6 +137,12 @@ Exit codes: `0` pass · `1` usage/security/runtime error · `2` strict gate fail
 
 ---
 
+## Related Open-Source Tools
+
+- **[PressPlot](https://github.com/tony-sha/pressplot)** — Zero-dependency publication-grade SVG chart, bespoke infographic & multi-chart HTML report engine.
+
+---
+
 ## License
 
 MIT © 2026 [tony-sha](https://github.com/tony-sha)
