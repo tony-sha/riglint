@@ -4,6 +4,8 @@
 [![skills.sh](https://img.shields.io/badge/skills.sh-riglint-111827)](https://skills.sh/tony-sha/riglint)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](./package.json)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-tony-sha-riglint-1fb9c2ec/badge.svg)](https://www.tensorblock.co/mcp/servers/github-tony-sha-riglint-1fb9c2ec)
+
 
 **零依赖、100% 本地、严格只读的 AI 编程 Agent 配置静态审计工具。**
 
