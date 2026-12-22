@@ -1,6 +1,9 @@
 {
-  "name": "riglint",
+  "name": "@tony-sha/riglint",
   "version": "0.1.0",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Zero-dependency static auditor for AI coding agent rigs: measure hidden Context Tax, catch Skill trigger collisions, rule contradictions, dead references, and cross-agent drift.",
   "license": "MIT",
   "author": "tony-sha",

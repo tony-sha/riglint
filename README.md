@@ -17,7 +17,7 @@ Measure hidden **Context Tax**, catch EN+CJK **Skill trigger collisions**, surfa
 
 ```bash
 # Run immediately (no install)
-npx riglint
+npx @tony-sha/riglint
 
 # Install as an agent skill (skills.sh)
 npx skills add tony-sha/riglint
@@ -27,10 +27,10 @@ npx skills add tony-sha/riglint
 /plugin install riglint@riglint
 
 # Install as a native Pi 1.10.0 extension + skill
-pi install npm:riglint
+pi install npm:@tony-sha/riglint
 
 # Run as a stdio MCP server (read-only by default)
-npx -y riglint mcp
+npx -y @tony-sha/riglint mcp
 ```
 
 ---
@@ -92,7 +92,7 @@ Exit codes: `0` pass · `1` usage/security/runtime error · `2` strict gate fail
 ```yaml
 - name: Audit AI coding agent rig
   run: |
-    npx riglint --project-only --strict --min-score 80 \
+    npx @tony-sha/riglint --project-only --strict --min-score 80 \
       --sarif-out riglint.sarif \
       --deterministic
 
@@ -118,7 +118,7 @@ Exit codes: `0` pass · `1` usage/security/runtime error · `2` strict gate fail
   "mcpServers": {
     "riglint": {
       "command": "npx",
-      "args": ["-y", "riglint", "mcp"]
+      "args": ["-y", "@tony-sha/riglint", "mcp"]
     }
   }
 }

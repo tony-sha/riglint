@@ -228,7 +228,7 @@ const cardHtml = `<!DOCTYPE html>
       <div class="panel">${taxSvg}</div>
     </div>
     <div class="foot">
-      <span>npx riglint  ·  npx skills add tony-sha/riglint  ·  pi install npm:riglint</span>
+      <span>npx @tony-sha/riglint  ·  npx skills add tony-sha/riglint  ·  pi install npm:@tony-sha/riglint</span>
       <span>github.com/tony-sha/riglint</span>
     </div>
   </div>
