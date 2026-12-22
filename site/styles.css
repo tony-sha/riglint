@@ -161,6 +161,13 @@ html[data-theme="dark"] .pg-btn-primary {
   flex-wrap: wrap;
 }
 
+.pg-lang-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .pg-label {
   font-size: 12px;
   font-weight: 600;

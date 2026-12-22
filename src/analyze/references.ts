@@ -1,5 +1,6 @@
+import { detectInventoryLocale, getRuleI18n } from '../i18n/index.js';
 import { RULE_METADATA } from '../types/index.js';
-import type { Finding, RigInventory } from '../types/index.js';
+import type { Finding, ReportLocale, RigInventory } from '../types/index.js';
 import { scanMarkdown, shortHash } from '../utils/index.js';
 
 const MAX_MESSAGE_LEN = 320;
@@ -189,7 +190,9 @@ function extractMissingScriptsFromLine(
   return missing;
 }
 
-export function analyzeReferences(inventory: RigInventory): Finding[] {
+export function analyzeReferences(inventory: RigInventory, localeArg?: ReportLocale): Finding[] {
+  const locale: ReportLocale = localeArg ?? detectInventoryLocale(inventory);
+  const isZh = locale === 'zh-CN';
   const findings: Finding[] = [];
   const seenRefs = new Set<string>();
   const seenScripts = new Set<string>();
@@ -198,7 +201,9 @@ export function analyzeReferences(inventory: RigInventory): Finding[] {
   const ignoredPrefixes = inventory.ignoredDirPrefixes;
   const scriptSet = new Set(inventory.packageScripts);
   const metaRef = RULE_METADATA['RL-REF-01'];
+  const i18nRef = getRuleI18n('RL-REF-01', locale);
   const metaScript = RULE_METADATA['RL-REF-02'];
+  const i18nScript = getRuleI18n('RL-REF-02', locale);
 
   const recordDeadRef = (sourcePath: string, line: number, rawRef: string, resolved: string): void => {
     const key = `${sourcePath}:${resolved}`;
@@ -209,14 +214,16 @@ export function analyzeReferences(inventory: RigInventory): Finding[] {
       ruleId: 'RL-REF-01',
       pillar: metaRef.pillar,
       severity: 'warn',
-      title: metaRef.title,
+      title: i18nRef.title,
       message: clip(
-        `${sourcePath}:${line} references "${rawRef}", which was not found (resolved: ${resolved}).`,
+        isZh
+          ? `${sourcePath}:${line} 引用了 "${rawRef}"，但未找到目标路径（解析为：${resolved}）。`
+          : `${sourcePath}:${line} references "${rawRef}", which was not found (resolved: ${resolved}).`,
         MAX_MESSAGE_LEN,
       ),
       locations: [{ path: sourcePath, line }],
       evidence: clip(`${rawRef} -> ${resolved}`, MAX_EVIDENCE_LEN),
-      suggestion: metaRef.remediationSummary,
+      suggestion: i18nRef.remediationSummary,
       estimatedStartupTokensSaved: 0,
       estimatedOnDemandTokensSaved: 0,
     });
@@ -231,14 +238,16 @@ export function analyzeReferences(inventory: RigInventory): Finding[] {
       ruleId: 'RL-REF-02',
       pillar: metaScript.pillar,
       severity: 'warn',
-      title: metaScript.title,
+      title: i18nScript.title,
       message: clip(
-        `${sourcePath}:${line} runs "${cmd}", but script "${script}" is not defined in package.json.`,
+        isZh
+          ? `${sourcePath}:${line} 调用了 "${cmd}"，但 package.json 中未定义脚本 "${script}"。`
+          : `${sourcePath}:${line} runs "${cmd}", but script "${script}" is not defined in package.json.`,
         MAX_MESSAGE_LEN,
       ),
       locations: [{ path: sourcePath, line }],
       evidence: clip(cmd, MAX_EVIDENCE_LEN),
-      suggestion: metaScript.remediationSummary,
+      suggestion: i18nScript.remediationSummary,
       estimatedStartupTokensSaved: 0,
       estimatedOnDemandTokensSaved: 0,
     });

@@ -1,6 +1,6 @@
 // Headless Chrome QA harness using pure Node 20 CDP (zero deps, zero Node 22-only APIs)
-// Checks: 3 preset HTML reports + live Playground OOPIF iframe, 0 console/page/CSP errors,
-// 0 SVG text clips, 0 SVG text overlaps, Light/Dark toggle, severity filters, and search box.
+// Checks: 3 preset HTML reports in BOTH en & zh-CN + live Playground OOPIF iframe + lang switch,
+// 0 console/page/CSP errors, 0 SVG text clips, 0 SVG text overlaps, Light/Dark toggle, severity filters, and search box.
 
 import { spawn } from 'node:child_process';
 import * as crypto from 'node:crypto';
@@ -282,8 +282,8 @@ const INTERACTION_JS = `(() => {
   };
 
   // Detect theme toggle button
-  const themeBtn = document.querySelector('#theme-toggle, [data-action="toggle-theme"], button[aria-label*="theme" i]')
-    || Array.from(document.querySelectorAll('button')).find((b) => /light|dark|theme/i.test(b.textContent || ''));
+  const themeBtn = document.querySelector('#rl-theme-toggle, #theme-toggle, [data-action="toggle-theme"], button[aria-label*="theme" i]')
+    || Array.from(document.querySelectorAll('button')).find((b) => /light|dark|theme|深色|浅色/i.test(b.textContent || ''));
   if (themeBtn) {
     results.hasThemeToggle = true;
     const before = document.documentElement.getAttribute('data-theme') || 'light';
@@ -347,10 +347,14 @@ const { auditInventory, getPresetInventory, redactReport, renderHtmlReport } = a
 );
 
 const presets = ['bloated-monorepo', 'colliding-skills', 'clean-reference'];
+const locales = ['en', 'zh-CN'];
 const presetHtml = new Map();
-for (const name of presets) {
-  const report = redactReport(auditInventory(getPresetInventory(name), { generatedAt: null, toolVersion: '0.1.0' }));
-  presetHtml.set(name, renderHtmlReport(report, { title: `riglint — ${name}`, generatedAt: null, redact: false }));
+for (const locale of locales) {
+  for (const name of presets) {
+    const report = redactReport(auditInventory(getPresetInventory(name), { lang: locale, generatedAt: null, toolVersion: '0.1.0' }));
+    const title = locale === 'zh-CN' ? `riglint 报告 — ${name}` : `riglint — ${name}`;
+    presetHtml.set(`${locale}/${name}`, renderHtmlReport(report, { lang: locale, title, generatedAt: null, redact: false }));
+  }
 }
 
 const mimeTypes = {
@@ -365,8 +369,8 @@ const mimeTypes = {
 const server = http.createServer((req, res) => {
   const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
   if (reqUrl.pathname.startsWith('/report/')) {
-    const preset = reqUrl.pathname.slice('/report/'.length).replace(/\.html$/, '');
-    const html = presetHtml.get(preset);
+    const key = reqUrl.pathname.slice('/report/'.length).replace(/\.html$/, '');
+    const html = presetHtml.get(key);
     if (!html) {
       res.writeHead(404);
       res.end('Not found');
@@ -558,6 +562,73 @@ try {
         }
       }
 
+      // Test live Playground language switching (Auto -> 中文 -> EN) with 0 CSP errors
+      await ws.send('Runtime.evaluate', {
+        expression: `(() => {
+          const zhBtn = document.querySelector('[data-lang="zh-CN"]');
+          if (zhBtn) zhBtn.click();
+        })()`,
+        returnByValue: true,
+      }, sessionId);
+      await new Promise((r) => setTimeout(r, 300));
+      const zhIframeEval = await ws.send('Runtime.evaluate', {
+        expression: `(() => {
+          const iframe = document.getElementById('report-frame');
+          const srcdoc = iframe?.getAttribute('srcdoc') || '';
+          return {
+            hasLangZh: srcdoc.includes('<html lang="zh-CN"'),
+            hasRiglintUi: srcdoc.includes('id="riglint-ui"'),
+            hasZhLabel: srcdoc.includes('健康度总分'),
+            cspViolations: window.__cspViolations || [],
+          };
+        })()`,
+        returnByValue: true,
+      }, sessionId);
+      const zhState = zhIframeEval.result?.value || {};
+      if (!zhState.hasLangZh || !zhState.hasRiglintUi || !zhState.hasZhLabel) {
+        failures.push(`${label}: Playground zh-CN switch did not update iframe (${JSON.stringify(zhState)})`);
+      }
+      if (zhState.cspViolations?.length) {
+        failures.push(`${label}: CSP violations after zh-CN switch: ${zhState.cspViolations.join('; ')}`);
+      }
+
+      // Check OOPIF SVG clips/overlaps in zh-CN mode too
+      const targetsZh = await ws.send('Target.getTargets');
+      const iframeTargetsZh = (targetsZh.targetInfos || []).filter(
+        (t) => t.type === 'iframe' || t.url.startsWith('about:srcdoc'),
+      );
+      for (const it of iframeTargetsZh) {
+        try {
+          const { sessionId: iSid } = await ws.send('Target.attachToTarget', { targetId: it.targetId, flatten: true });
+          await ws.send('Runtime.enable', {}, iSid);
+          const iEval = await ws.send('Runtime.evaluate', { expression: AUDIT_JS, returnByValue: true }, iSid);
+          const iRes = iEval.result?.value || { svgCount: 0, svgIssues: [] };
+          for (const issue of iRes.svgIssues) {
+            failures.push(`${label} [OOPIF zh-CN]: SVG ${issue.kind} — ${JSON.stringify(issue)}`);
+          }
+          await ws.send('Target.detachFromTarget', { sessionId: iSid });
+        } catch {
+          // ignore if frame detached
+        }
+      }
+
+      // Switch back to EN and confirm
+      await ws.send('Runtime.evaluate', {
+        expression: `(() => {
+          const enBtn = document.querySelector('[data-lang="en"]');
+          if (enBtn) enBtn.click();
+        })()`,
+        returnByValue: true,
+      }, sessionId);
+      await new Promise((r) => setTimeout(r, 250));
+      const enBackEval = await ws.send('Runtime.evaluate', {
+        expression: `(document.getElementById('report-frame')?.getAttribute('srcdoc') || '').includes('<html lang="en"')`,
+        returnByValue: true,
+      }, sessionId);
+      if (!enBackEval.result?.value) {
+        failures.push(`${label}: Playground EN switch did not restore lang="en" iframe`);
+      }
+
       // Test switching preset & verifying score updates
       await ws.send('Runtime.evaluate', {
         expression: `(() => {
@@ -577,7 +648,7 @@ try {
       }
 
       console.log(
-        `QA [${label}]: bloatedScore=${pgRes.score}, cleanScore=${cleanScore}, sandbox="${pgRes.sandbox}", childFrames=${childFrames.length}, oopifTargets=${iframeTargets.length}, consoleErr=${consoleErrors.length}, pageErr=${pageErrors.length}, cspErr=${cspErrors.length}`,
+        `QA [${label}]: bloatedScore=${pgRes.score}, cleanScore=${cleanScore}, zhSwitch=true, sandbox="${pgRes.sandbox}", childFrames=${childFrames.length}, oopifTargets=${iframeTargets.length}, consoleErr=${consoleErrors.length}, pageErr=${pageErrors.length}, cspErr=${cspErrors.length}`,
       );
     }
 
@@ -588,8 +659,10 @@ try {
     await ws.send('Target.closeTarget', { targetId });
   }
 
-  for (const name of presets) {
-    await openAndAudit(`${baseUrl}/report/${name}.html`, `preset:${name}`);
+  for (const locale of locales) {
+    for (const name of presets) {
+      await openAndAudit(`${baseUrl}/report/${locale}/${name}.html`, `preset:${locale}:${name}`);
+    }
   }
   await openAndAudit(`${baseUrl}/`, 'playground', { isPlayground: true });
 } finally {

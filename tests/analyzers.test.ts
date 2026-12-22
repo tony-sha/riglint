@@ -153,7 +153,7 @@ describe('Tax analyzer (RL-TAX-01..05)', () => {
       mcpServers: Array.from({ length: 7 }, (_, i) => makeMcp(`srv-${i}`, true)),
     });
 
-    const { findings } = analyzeTax(inv);
+    const { findings } = analyzeTax(inv, { lang: 'en' });
     const byRule = (id: string) => findings.filter((f) => f.ruleId === id);
 
     // RL-TAX-01 (12600 MCP + 3900 inst + 190 skill = 16690 -> warn)
@@ -185,7 +185,7 @@ describe('Tax analyzer (RL-TAX-01..05)', () => {
     const inv = baseInventory({
       instructions: [makeInst('CLAUDE.md', 'x', { tokens: 900, lines: 250 })],
     });
-    const { findings } = analyzeTax(inv);
+    const { findings } = analyzeTax(inv, { lang: 'en' });
     const tax02 = findings.find((f) => f.ruleId === 'RL-TAX-02');
     expect(tax02).toBeDefined();
     expect(tax02!.estimatedStartupTokensSaved).toBe(0);
@@ -195,7 +195,7 @@ describe('Tax analyzer (RL-TAX-01..05)', () => {
     const inv = baseInventory({
       mcpServers: Array.from({ length: 13 }, (_, i) => makeMcp(`s-${i}`, true)),
     });
-    const { findings } = analyzeTax(inv);
+    const { findings } = analyzeTax(inv, { lang: 'en' });
     expect(findings.find((f) => f.ruleId === 'RL-TAX-01')?.severity).toBe('error');
     expect(findings.find((f) => f.ruleId === 'RL-TAX-04')?.severity).toBe('error');
   });

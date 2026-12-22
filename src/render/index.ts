@@ -1,4 +1,7 @@
 export {
+  charDisplayWidth,
+  stringDisplayWidth,
+  truncateDisplayWidth,
   renderScoreGaugeSvg,
   renderContextTaxSvg,
   renderCollisionsSvg,

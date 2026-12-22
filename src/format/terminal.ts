@@ -1,19 +1,21 @@
 // Compact, ANSI-safe terminal report formatter (browser-safe ES2022, pure options.color flag)
 
+import { getPillarShortLabel, getSeverityLabel, getTerminalLabels, resolveReportLocale } from '../i18n/index.js';
 import type {
   Finding,
   FormatOptions,
   PillarId,
+  ReportLocale,
   RigLintReport,
   Severity,
 } from '../types/index.js';
 import { redactReport, stripControlChars } from '../utils/index.js';
 
-const PILLAR_SHORT: ReadonlyArray<{ id: PillarId; label: string }> = [
-  { id: 'context-budget', label: 'Context' },
-  { id: 'trigger-clarity', label: 'Triggers' },
-  { id: 'rule-hygiene', label: 'Hygiene' },
-  { id: 'sync-structure', label: 'Sync' },
+const PILLAR_IDS: readonly PillarId[] = [
+  'context-budget',
+  'trigger-clarity',
+  'rule-hygiene',
+  'sync-structure',
 ];
 
 const SEVERITY_ORDER: Readonly<Record<Severity, number>> = Object.freeze({
@@ -67,7 +69,13 @@ function sortFindings(findings: Finding[]): Finding[] {
   });
 }
 
-function severityTag(sev: Severity, useColor: boolean): string {
+function severityTag(sev: Severity, useColor: boolean, locale: ReportLocale): string {
+  if (locale === 'zh-CN') {
+    const label = getSeverityLabel(sev, locale);
+    if (sev === 'error') return wrapAnsi('1;31', label, useColor);
+    if (sev === 'warn') return wrapAnsi('1;33', label, useColor);
+    return wrapAnsi('36', label, useColor);
+  }
   if (sev === 'error') return wrapAnsi('1;31', 'ERR ', useColor);
   if (sev === 'warn') return wrapAnsi('1;33', 'WARN', useColor);
   return wrapAnsi('36', 'INFO', useColor);
@@ -120,13 +128,16 @@ export function formatTerminalReport(
           username: options?.username,
         });
 
+  const locale: ReportLocale = resolveReportLocale(options?.lang, safeReport.locale ?? 'en');
+  const labels = getTerminalLabels(locale);
+
   const bold = (s: string): string => wrapAnsi('1', s, useColor);
   const dim = (s: string): string => wrapAnsi('2', s, useColor);
 
   const lines: string[] = [];
-  const privacyLabel = safeReport.redacted ? 'redacted' : 'unredacted';
+  const privacyLabel = safeReport.redacted ? labels.redacted : labels.unredacted;
   lines.push(
-    `${bold(`riglint v${clean(safeReport.toolVersion)}`)}  ${dim(`mode=${clean(safeReport.mode)}  privacy=${privacyLabel}`)}`,
+    `${bold(`riglint v${clean(safeReport.toolVersion)}`)}  ${dim(`${labels.mode}=${clean(safeReport.mode)}  ${labels.privacy}=${privacyLabel}`)}`,
   );
   lines.push(dim('─'.repeat(78)));
 
@@ -134,47 +145,47 @@ export function formatTerminalReport(
   const scoreVal = Math.round(Math.max(0, Math.min(100, safeReport.score.total)));
   const scoreBar = renderBar(scoreVal / 100, 24);
   const gradeBadge = wrapAnsi(gradeColor(safeReport.score.grade), `${scoreVal}/100 (${safeReport.score.grade})`, useColor);
-  lines.push(`Health Score  [${scoreBar}] ${gradeBadge}`);
+  lines.push(`${labels.healthScore} [${scoreBar}] ${gradeBadge}`);
 
-  const pillarLine = PILLAR_SHORT.map((p) => {
-    const entry = safeReport.score.pillars[p.id];
+  const pillarLine = PILLAR_IDS.map((id) => {
+    const entry = safeReport.score.pillars[id];
     const s = Math.round(entry?.score ?? 0);
     const m = Math.round(entry?.max ?? 25);
-    return `${p.label} ${s}/${m}`;
+    return `${getPillarShortLabel(id, locale)} ${s}/${m}`;
   }).join('  ·  ');
-  lines.push(`Pillars       ${dim(pillarLine)}`);
+  lines.push(`${labels.pillars} ${dim(pillarLine)}`);
 
   // Context Tax breakdown
   const tax = safeReport.contextTax;
   const taxBar = buildContextTaxBar(tax, 24);
   lines.push(
-    `Context Tax   [${taxBar}] ${formatInt(tax.totalEstimatedStartupTokens)} tok (${tax.pctOf128k.toFixed(1)}% 128k | ${tax.pctOf200k.toFixed(1)}% 200k)`,
+    `${labels.contextTax} [${taxBar}] ${formatInt(tax.totalEstimatedStartupTokens)} tok (${tax.pctOf128k.toFixed(1)}% 128k | ${tax.pctOf200k.toFixed(1)}% 200k)`,
   );
   lines.push(
     dim(
-      `              G=${formatInt(tax.globalInstructionsTokens)}  P=${formatInt(tax.projectInstructionsTokens)}  S=${formatInt(tax.skillMetadataTokens)}  M=${formatInt(tax.estimatedMcpTokens)} (est., ${tax.enabledMcpCount} on / ${tax.disabledMcpCount} off)  ~${formatUsd(tax.estCostPer1000TurnsUncachedUsd)}/1k turns`,
+      `              G=${formatInt(tax.globalInstructionsTokens)}  P=${formatInt(tax.projectInstructionsTokens)}  S=${formatInt(tax.skillMetadataTokens)}  M=${formatInt(tax.estimatedMcpTokens)} (${labels.estLabel(tax.enabledMcpCount, tax.disabledMcpCount)})  ~${formatUsd(tax.estCostPer1000TurnsUncachedUsd)}${labels.turnsSuffix}`,
     ),
   );
 
   lines.push(
-    `Inventory     ${safeReport.summary.instructionFiles} instructions · ${safeReport.summary.skills} skills (${safeReport.summary.uniqueSkills} unique) · ${safeReport.summary.mcpServers} MCP (${safeReport.summary.enabledMcpServers} enabled)`,
+    `${labels.inventory} ${labels.inventoryLine(safeReport.summary.instructionFiles, safeReport.summary.skills, safeReport.summary.uniqueSkills, safeReport.summary.mcpServers, safeReport.summary.enabledMcpServers)}`,
   );
   lines.push(
-    `Summary       ${safeReport.summary.errors} error(s) · ${safeReport.summary.warnings} warn(s) · ${safeReport.summary.infos} info(s) · ${safeReport.collisions.length} collision(s)`,
+    `${labels.summary} ${labels.summaryLine(safeReport.summary.errors, safeReport.summary.warnings, safeReport.summary.infos, safeReport.collisions.length)}`,
   );
 
   // Top 3 Diet Plan wins
   if (options?.showPlan !== false && safeReport.dietPlan.length > 0) {
     const topPlan = [...safeReport.dietPlan].sort((a, b) => a.rank - b.rank).slice(0, 3);
     lines.push('');
-    lines.push(bold('Top 3 Diet Plan Wins'));
+    lines.push(bold(labels.topPlanTitle));
     for (const item of topPlan) {
       const saveParts: string[] = [];
       if (item.startupTokensSaved > 0) {
-        saveParts.push(`-${formatInt(item.startupTokensSaved)} startup`);
+        saveParts.push(labels.savingsStartup(formatInt(item.startupTokensSaved)));
       }
       if (item.onDemandTokensSaved > 0) {
-        saveParts.push(`-${formatInt(item.onDemandTokensSaved)} on-demand`);
+        saveParts.push(labels.savingsOnDemand(formatInt(item.onDemandTokensSaved)));
       }
       const saveStr = saveParts.length > 0 ? ` (${saveParts.join(' / ')} tok)` : '';
       lines.push(`  #${item.rank} ${clean(item.ruleId)}  ${clean(item.title)}${dim(saveStr)}`);
@@ -194,9 +205,9 @@ export function formatTerminalReport(
         : 20;
 
   lines.push('');
-  lines.push(bold(`Findings (${sorted.length})`));
+  lines.push(bold(labels.findingsTitle(sorted.length)));
   if (sorted.length === 0) {
-    lines.push(`  ${wrapAnsi('32', 'No findings detected. Clean rig!', useColor)}`);
+    lines.push(`  ${wrapAnsi('32', labels.cleanRig, useColor)}`);
   } else {
     const visible = sorted.slice(0, maxFindings);
     for (const f of visible) {
@@ -205,34 +216,32 @@ export function formatTerminalReport(
         ? `${clean(primaryLoc.path)}${primaryLoc.line !== undefined ? `:${primaryLoc.line}` : ''}`
         : '';
       lines.push(
-        `  ${severityTag(f.severity, useColor)} ${bold(clean(f.ruleId))}  ${clean(f.title)}`,
+        `  ${severityTag(f.severity, useColor, locale)} ${bold(clean(f.ruleId))}  ${clean(f.title)}`,
       );
       if (locStr) lines.push(`       ${dim(locStr)}`);
       if (options?.verbose === true) {
         lines.push(`       ${clean(f.message)}`);
-        if (f.evidence) lines.push(`       ${dim(`evidence: ${clean(f.evidence)}`)}`);
-        lines.push(`       ${dim(`fix: ${clean(f.suggestion)}`)}`);
+        if (f.evidence) lines.push(`       ${dim(`${labels.evidencePrefix} ${clean(f.evidence)}`)}`);
+        lines.push(`       ${dim(`${labels.fixPrefix} ${clean(f.suggestion)}`)}`);
       }
     }
     if (sorted.length > visible.length) {
-      lines.push(
-        dim(`  … ${sorted.length - visible.length} more finding(s) omitted (use --verbose or --html for full ledger).`),
-      );
+      lines.push(dim(labels.omittedLine(sorted.length - visible.length)));
     }
   }
 
   // Scan meta notes
   const notes: string[] = [];
-  if (safeReport.scanMeta.scanTruncated) notes.push('scan truncated at safety cap');
+  if (safeReport.scanMeta.scanTruncated) notes.push(labels.noteTruncated);
   if (safeReport.scanMeta.skippedSymlinkEscapes > 0) {
-    notes.push(`${safeReport.scanMeta.skippedSymlinkEscapes} symlink escape(s) skipped`);
+    notes.push(labels.noteSymlinks(safeReport.scanMeta.skippedSymlinkEscapes));
   }
   if (safeReport.scanMeta.skippedTooLarge.length > 0) {
-    notes.push(`${safeReport.scanMeta.skippedTooLarge.length} oversized file(s) skipped`);
+    notes.push(labels.noteTooLarge(safeReport.scanMeta.skippedTooLarge.length));
   }
   if (notes.length > 0) {
     lines.push('');
-    lines.push(dim(`Notes: ${notes.join(' · ')}`));
+    lines.push(dim(`${labels.notesPrefix} ${notes.join(' · ')}`));
   }
 
   return `${lines.join('\n')}\n`;

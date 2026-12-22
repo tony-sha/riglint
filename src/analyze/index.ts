@@ -1,4 +1,5 @@
-import type { AuditOptions, Finding, PillarId, RigInventory, RigLintReport, Severity } from '../types/index.js';
+import { resolveAuditLocale } from '../i18n/index.js';
+import type { AuditOptions, Finding, PillarId, ReportLocale, RigInventory, RigLintReport, Severity } from '../types/index.js';
 import { analyzeCollisions } from './collisions.js';
 import { analyzeContradictions } from './contradictions.js';
 import { buildDietPlan } from './plan.js';
@@ -71,11 +72,12 @@ function sortFindings(findings: Finding[]): Finding[] {
 }
 
 export function auditInventory(inventory: RigInventory, options?: AuditOptions): RigLintReport {
-  const taxResult = analyzeTax(inventory, options);
-  const collisionResult = analyzeCollisions(inventory, options);
-  const contradictionFindings = analyzeContradictions(inventory);
-  const referenceFindings = analyzeReferences(inventory);
-  const driftResult = analyzeSkillsAndDrift(inventory);
+  const locale: ReportLocale = resolveAuditLocale(inventory, options?.lang);
+  const taxResult = analyzeTax(inventory, options, locale);
+  const collisionResult = analyzeCollisions(inventory, options, locale);
+  const contradictionFindings = analyzeContradictions(inventory, locale);
+  const referenceFindings = analyzeReferences(inventory, locale);
+  const driftResult = analyzeSkillsAndDrift(inventory, locale);
 
   const findings = sortFindings(
     [
@@ -108,6 +110,7 @@ export function auditInventory(inventory: RigInventory, options?: AuditOptions):
     toolVersion: options?.toolVersion ?? '0.1.0',
     generatedAt: options?.generatedAt ?? null,
     redacted: false,
+    locale,
     mode: inventory.mode,
     summary: {
       instructionFiles: inventory.instructions.length,

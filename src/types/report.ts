@@ -1,5 +1,6 @@
 import type { RigInventory } from './inventory.js';
 import type { CollisionPair, DriftMatrixRow, Finding, PillarId, RuleId, Severity } from './findings.js';
+import type { ReportLocale } from './options.js';
 
 export interface ContextTaxBreakdown {
   globalInstructionsTokens: number;
@@ -48,6 +49,7 @@ export interface RigLintReport {
   toolVersion: string;
   generatedAt: string | null;
   redacted: boolean;
+  locale?: ReportLocale;
   mode: RigInventory['mode'];
   summary: {
     instructionFiles: number;

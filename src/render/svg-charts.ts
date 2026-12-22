@@ -1,13 +1,14 @@
 // Pure browser-safe editorial SVG charts for riglint reports (ES2022, zero Node APIs)
 
-import type { CollisionPair, ContextTaxBreakdown, PillarId, ScoreBreakdown } from '../types/index.js';
+import { getChartLabels, getPillarLabel } from '../i18n/index.js';
+import type { CollisionPair, ContextTaxBreakdown, PillarId, ReportLocale, ScoreBreakdown } from '../types/index.js';
 import { escapeXml, shortHash, stripControlChars } from '../utils/index.js';
 
-const PILLAR_ORDER: readonly { id: PillarId; label: string }[] = [
-  { id: 'context-budget', label: 'Context Budget' },
-  { id: 'trigger-clarity', label: 'Trigger Clarity' },
-  { id: 'rule-hygiene', label: 'Rule Hygiene' },
-  { id: 'sync-structure', label: 'Sync & Structure' },
+const PILLAR_IDS: readonly PillarId[] = [
+  'context-budget',
+  'trigger-clarity',
+  'rule-hygiene',
+  'sync-structure',
 ];
 
 const TAX_COLORS = {
@@ -34,11 +35,53 @@ function escapeText(value: string): string {
   return escapeXml(stripControlChars(value));
 }
 
-function truncateText(value: string, maxChars: number): string {
+function isFullwidthCodePoint(cp: number): boolean {
+  if (cp < 0x1100) return false;
+  return (
+    cp <= 0x115f || // Hangul Jamo init. consonants
+    cp === 0x2329 ||
+    cp === 0x232a ||
+    (cp >= 0x2e80 && cp <= 0x303e) || // CJK Radicals .. CJK Symbols & Punctuation
+    (cp >= 0x3040 && cp <= 0xa4cf) || // Hiragana .. Yi Radicals
+    (cp >= 0xac00 && cp <= 0xd7a3) || // Hangul Syllables
+    (cp >= 0xf900 && cp <= 0xfaff) || // CJK Compatibility Ideographs
+    (cp >= 0xfe10 && cp <= 0xfe19) || // Vertical forms
+    (cp >= 0xfe30 && cp <= 0xfe6f) || // CJK Compatibility Forms
+    (cp >= 0xff00 && cp <= 0xff60) || // Fullwidth Forms
+    (cp >= 0xffe0 && cp <= 0xffe6) || // Fullwidth Signs
+    (cp >= 0x20000 && cp <= 0x2fffd) || // CJK Unified Ideographs Ext B..F
+    (cp >= 0x30000 && cp <= 0x3fffd) // CJK Unified Ideographs Ext G..
+  );
+}
+
+export function charDisplayWidth(ch: string): number {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined) return 0;
+  return isFullwidthCodePoint(cp) ? 2 : 1;
+}
+
+export function stringDisplayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    width += charDisplayWidth(ch);
+  }
+  return width;
+}
+
+export function truncateDisplayWidth(value: string, maxUnits: number): string {
   const cleaned = stripControlChars(value).replace(/\s+/g, ' ').trim();
-  const points = Array.from(cleaned);
-  if (points.length <= maxChars) return cleaned;
-  return `${points.slice(0, Math.max(0, maxChars - 1)).join('')}…`;
+  if (maxUnits <= 0) return '';
+  if (stringDisplayWidth(cleaned) <= maxUnits) return cleaned;
+  const budget = Math.max(0, maxUnits - 1); // reserve 1 unit for ellipsis
+  let used = 0;
+  let out = '';
+  for (const ch of cleaned) {
+    const w = charDisplayWidth(ch);
+    if (used + w > budget) break;
+    out += ch;
+    used += w;
+  }
+  return `${out}…`;
 }
 
 function formatInt(value: number): string {
@@ -81,11 +124,14 @@ function pillarColor(score: number, max: number): string {
 }
 
 const SVG_FONT =
-  "ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+  "ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif";
 const SVG_MONO =
   "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace";
 
-export function renderScoreGaugeSvg(score: ScoreBreakdown): string {
+export function renderScoreGaugeSvg(score: ScoreBreakdown, locale: ReportLocale = 'en'): string {
+  const labels = getChartLabels(locale);
+  const headingSpacing = locale === 'zh-CN' ? '0.4' : '1.2';
+  const pillSpacing = locale === 'zh-CN' ? '0.3' : '0.8';
   const total = Math.round(clamp(score.total, 0, 100));
   const grade = escapeText(score.grade);
   const accent = scoreColor(total);
@@ -98,8 +144,8 @@ export function renderScoreGaugeSvg(score: ScoreBreakdown): string {
   const descId = `rl-g-desc-${shortHash(`score:${total}:${score.grade}`)}`;
 
   const pillarRows: string[] = [];
-  PILLAR_ORDER.forEach((p, idx) => {
-    const entry = score.pillars[p.id];
+  PILLAR_IDS.forEach((pillarId, idx) => {
+    const entry = score.pillars[pillarId];
     const max = Math.max(1, safeNum(entry?.max, 25));
     const val = Math.round(clamp(entry?.score ?? 0, 0, max));
     const deductions = Math.max(0, Math.round(safeNum(entry?.deductions, 0)));
@@ -114,7 +160,7 @@ export function renderScoreGaugeSvg(score: ScoreBreakdown): string {
 
     pillarRows.push(
       `<g>`,
-      `  <text x="250" y="${labelY}" font-family="${SVG_FONT}" font-size="12" font-weight="600" fill="var(--rl-ink, #181715)">${escapeText(p.label)}</text>`,
+      `  <text x="250" y="${labelY}" font-family="${SVG_FONT}" font-size="12" font-weight="600" fill="var(--rl-ink, #181715)">${escapeText(getPillarLabel(pillarId, locale))}</text>`,
       `  <text x="614" y="${labelY}" text-anchor="end" font-family="${SVG_MONO}" font-size="11" fill="var(--rl-muted, #5c574f)">${escapeText(rightText)}</text>`,
       `  <rect x="250" y="${barY}" width="${barW}" height="9" rx="4.5" fill="var(--rl-surface-alt, #ebe6de)"/>`,
       fillW > 0
@@ -126,9 +172,9 @@ export function renderScoreGaugeSvg(score: ScoreBreakdown): string {
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 200" width="640" height="200" role="img" aria-labelledby="${descId}">`,
-    `  <title id="${descId}">Rig Health Score: ${total} out of 100 (Grade ${grade})</title>`,
+    `  <title id="${descId}">${escapeText(labels.scoreTitle(total, score.grade))}</title>`,
     `  <rect x="0.5" y="0.5" width="639" height="199" rx="12" fill="var(--rl-surface, #faf8f5)" stroke="var(--rl-border, #e2dcd3)"/>`,
-    `  <text x="24" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="1.2" fill="var(--rl-muted, #5c574f)">RIG HEALTH SCORE</text>`,
+    `  <text x="24" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="${headingSpacing}" fill="var(--rl-muted, #5c574f)">${escapeText(labels.scoreHeading)}</text>`,
     `  <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--rl-surface-alt, #ebe6de)" stroke-width="13"/>`,
     total > 0
       ? `  <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${accent}" stroke-width="13" stroke-linecap="round" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"/>`
@@ -136,9 +182,9 @@ export function renderScoreGaugeSvg(score: ScoreBreakdown): string {
     `  <text x="${cx}" y="${cy - 2}" text-anchor="middle" font-family="${SVG_FONT}" font-size="34" font-weight="700" fill="var(--rl-ink, #181715)">${total}</text>`,
     `  <text x="${cx}" y="${cy + 16}" text-anchor="middle" font-family="${SVG_MONO}" font-size="10.5" fill="var(--rl-muted, #5c574f)">/ 100</text>`,
     `  <rect x="${cx - 31}" y="${cy + 25}" width="62" height="19" rx="9.5" fill="${accent}"/>`,
-    `  <text x="${cx}" y="${cy + 38}" text-anchor="middle" font-family="${SVG_FONT}" font-size="9.5" font-weight="700" letter-spacing="0.8" fill="#ffffff">GRADE ${grade}</text>`,
+    `  <text x="${cx}" y="${cy + 38}" text-anchor="middle" font-family="${SVG_FONT}" font-size="9.5" font-weight="700" letter-spacing="${pillSpacing}" fill="#ffffff">${escapeText(labels.gradePill(grade))}</text>`,
     `  <line x1="224" y1="26" x2="224" y2="174" stroke="var(--rl-border, #e2dcd3)" stroke-width="1"/>`,
-    `  <text x="250" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="1.2" fill="var(--rl-muted, #5c574f)">PILLAR BREAKDOWN (25 PTS EACH)</text>`,
+    `  <text x="250" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="${headingSpacing}" fill="var(--rl-muted, #5c574f)">${escapeText(labels.pillarBreakdownHeading)}</text>`,
     ...pillarRows.filter(Boolean).map((line) => `  ${line}`),
     `</svg>`,
   ]
@@ -146,7 +192,9 @@ export function renderScoreGaugeSvg(score: ScoreBreakdown): string {
     .join('\n');
 }
 
-export function renderContextTaxSvg(tax: ContextTaxBreakdown): string {
+export function renderContextTaxSvg(tax: ContextTaxBreakdown, locale: ReportLocale = 'en'): string {
+  const labels = getChartLabels(locale);
+  const headingSpacing = locale === 'zh-CN' ? '0.4' : '1.2';
   const globalTok = Math.max(0, Math.round(safeNum(tax.globalInstructionsTokens, 0)));
   const projectTok = Math.max(0, Math.round(safeNum(tax.projectInstructionsTokens, 0)));
   const skillTok = Math.max(0, Math.round(safeNum(tax.skillMetadataTokens, 0)));
@@ -229,38 +277,38 @@ export function renderContextTaxSvg(tax: ContextTaxBreakdown): string {
   }
 
   const midScale = scaleMax / 2;
-  const totalSummary = `${formatInt(totalTok)} tok total (${formatInt(measuredTok)} measured)`;
+  const totalSummary = labels.taxTotalSummary(formatInt(totalTok), formatInt(measuredTok));
 
   const legendItems = [
     {
       x: 24,
       y: 158,
       swatch: `<rect x="24" y="148" width="12" height="12" rx="2.5" fill="${TAX_COLORS.global}"/>`,
-      label: `Global Instructions (measured): ${formatInt(globalTok)} tok`,
+      label: labels.taxGlobalLegend(formatInt(globalTok)),
     },
     {
       x: 388,
       y: 158,
       swatch: `<rect x="388" y="148" width="12" height="12" rx="2.5" fill="${TAX_COLORS.project}"/>`,
-      label: `Project Instructions (measured): ${formatInt(projectTok)} tok`,
+      label: labels.taxProjectLegend(formatInt(projectTok)),
     },
     {
       x: 24,
       y: 180,
       swatch: `<rect x="24" y="170" width="12" height="12" rx="2.5" fill="${TAX_COLORS.skills}"/>`,
-      label: `Skill Metadata (measured): ${formatInt(skillTok)} tok`,
+      label: labels.taxSkillLegend(formatInt(skillTok)),
     },
     {
       x: 388,
       y: 180,
       swatch: `<rect x="388" y="170" width="12" height="12" rx="2.5" fill="url(#${swatchHatchId})" stroke="${TAX_COLORS.mcp}" stroke-width="0.75"/>`,
-      label: `MCP Schemas (est., ${enabledMcp} on / ${disabledMcp} off): ${formatInt(mcpTok)} tok`,
+      label: labels.taxMcpLegend(enabledMcp, disabledMcp, formatInt(mcpTok)),
     },
   ];
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 200" width="760" height="200" role="img" aria-labelledby="${descId}">`,
-    `  <title id="${descId}">Cold-Start Context Tax: ${formatInt(totalTok)} estimated startup tokens (${formatPct(pct128)} of 128k, ${formatPct(pct200)} of 200k)</title>`,
+    `  <title id="${descId}">${escapeText(labels.taxTitle(formatInt(totalTok), formatPct(pct128), formatPct(pct200)))}</title>`,
     `  <defs>`,
     `    <clipPath id="${clipId}">`,
     `      <rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" rx="6"/>`,
@@ -275,7 +323,7 @@ export function renderContextTaxSvg(tax: ContextTaxBreakdown): string {
     `    </pattern>`,
     `  </defs>`,
     `  <rect x="0.5" y="0.5" width="759" height="199" rx="12" fill="var(--rl-surface, #faf8f5)" stroke="var(--rl-border, #e2dcd3)"/>`,
-    `  <text x="24" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="1.2" fill="var(--rl-muted, #5c574f)">COLD-START CONTEXT TAX BREAKDOWN</text>`,
+    `  <text x="24" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="${headingSpacing}" fill="var(--rl-muted, #5c574f)">${escapeText(labels.taxHeading)}</text>`,
     `  <text x="24" y="51" font-family="${SVG_FONT}" font-size="14" font-weight="700" fill="var(--rl-ink, #181715)">${escapeText(totalSummary)}</text>`,
     `  <rect x="492" y="34" width="116" height="22" rx="11" fill="var(--rl-surface-alt, #ebe6de)" stroke="var(--rl-border, #d8d1c7)"/>`,
     `  <text x="550" y="48.5" text-anchor="middle" font-family="${SVG_MONO}" font-size="10.5" font-weight="600" fill="var(--rl-ink, #181715)">${escapeText(`128k: ${formatPct(pct128)}`)}</text>`,
@@ -284,11 +332,11 @@ export function renderContextTaxSvg(tax: ContextTaxBreakdown): string {
     `  <rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" rx="6" fill="var(--rl-surface-alt, #ebe6de)"/>`,
     segSvg.length > 0
       ? `  <g clip-path="url(#${clipId})">${segSvg.join('')}</g>`
-      : `  <text x="${barX + barW / 2}" y="${barY + 21}" text-anchor="middle" font-family="${SVG_FONT}" font-size="11.5" fill="var(--rl-muted, #5c574f)">0 startup tokens detected</text>`,
+      : `  <text x="${barX + barW / 2}" y="${barY + 21}" text-anchor="middle" font-family="${SVG_FONT}" font-size="11.5" fill="var(--rl-muted, #5c574f)">${escapeText(labels.taxEmpty)}</text>`,
     ...refSvg.map((line) => `  ${line}`),
     `  <text x="${barX}" y="133" font-family="${SVG_MONO}" font-size="10" fill="var(--rl-muted, #5c574f)">0</text>`,
     `  <text x="${barX + barW / 2}" y="133" text-anchor="middle" font-family="${SVG_MONO}" font-size="10" fill="var(--rl-muted, #5c574f)">${escapeText(formatCompact(midScale))}</text>`,
-    `  <text x="${barX + barW}" y="133" text-anchor="end" font-family="${SVG_MONO}" font-size="10" fill="var(--rl-muted, #5c574f)">${escapeText(showWindowLines ? formatCompact(scaleMax) : `${formatCompact(scaleMax)} (zoomed scale)`)}</text>`,
+    `  <text x="${barX + barW}" y="133" text-anchor="end" font-family="${SVG_MONO}" font-size="10" fill="var(--rl-muted, #5c574f)">${escapeText(showWindowLines ? formatCompact(scaleMax) : labels.taxZoomedSuffix(formatCompact(scaleMax)))}</text>`,
     ...legendItems.map(
       (item) =>
         `  <g>${item.swatch}<text x="${item.x + 19}" y="${item.y}" font-family="${SVG_FONT}" font-size="11" fill="var(--rl-ink, #181715)">${escapeText(item.label)}</text></g>`,
@@ -297,7 +345,10 @@ export function renderContextTaxSvg(tax: ContextTaxBreakdown): string {
   ].join('\n');
 }
 
-export function renderCollisionsSvg(collisions: CollisionPair[]): string {
+export function renderCollisionsSvg(collisions: CollisionPair[], locale: ReportLocale = 'en'): string {
+  const labels = getChartLabels(locale);
+  const headingSpacing = locale === 'zh-CN' ? '0.4' : '1.2';
+  const badgeSpacing = locale === 'zh-CN' ? '0.3' : '0.6';
   const sorted = [...collisions].sort((a, b) => {
     const scoreDiff = safeNum(b.score, 0) - safeNum(a.score, 0);
     if (scoreDiff !== 0) return scoreDiff;
@@ -310,13 +361,13 @@ export function renderCollisionsSvg(collisions: CollisionPair[]): string {
     const descId = `rl-c-desc-${shortHash('collisions:empty')}`;
     return [
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 156" width="760" height="156" role="img" aria-labelledby="${descId}">`,
-      `  <title id="${descId}">Zero Trigger Collisions Detected</title>`,
+      `  <title id="${descId}">${escapeText(labels.collisionsZeroTitle)}</title>`,
       `  <rect x="0.5" y="0.5" width="759" height="155" rx="12" fill="var(--rl-surface, #faf8f5)" stroke="var(--rl-border, #e2dcd3)"/>`,
-      `  <text x="24" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="1.2" fill="var(--rl-muted, #5c574f)">SKILL TRIGGER COLLISIONS</text>`,
+      `  <text x="24" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="${headingSpacing}" fill="var(--rl-muted, #5c574f)">${escapeText(labels.collisionsHeading)}</text>`,
       `  <circle cx="380" cy="62" r="20" fill="#1f7a4c" fill-opacity="0.12" stroke="#1f7a4c" stroke-width="1.5"/>`,
       `  <path d="M371 62.5 L377 68.5 L389.5 55.5" fill="none" stroke="#1f7a4c" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>`,
-      `  <text x="380" y="106" text-anchor="middle" font-family="${SVG_FONT}" font-size="15" font-weight="700" fill="var(--rl-ink, #181715)">Zero Trigger Collisions Detected</text>`,
-      `  <text x="380" y="128" text-anchor="middle" font-family="${SVG_FONT}" font-size="11.5" fill="var(--rl-muted, #5c574f)">All analyzed skill trigger descriptions maintain clear routing separation.</text>`,
+      `  <text x="380" y="106" text-anchor="middle" font-family="${SVG_FONT}" font-size="15" font-weight="700" fill="var(--rl-ink, #181715)">${escapeText(labels.collisionsZeroTitle)}</text>`,
+      `  <text x="380" y="128" text-anchor="middle" font-family="${SVG_FONT}" font-size="11.5" fill="var(--rl-muted, #5c574f)">${escapeText(labels.collisionsZeroSub)}</text>`,
       `</svg>`,
     ].join('\n');
   }
@@ -336,9 +387,9 @@ export function renderCollisionsSvg(collisions: CollisionPair[]): string {
     const pct = Math.round(score * 100);
     const isErr = pair.severity === 'error';
     const accent = isErr ? '#b8292f' : '#b87914';
-    const sevLabel = isErr ? 'ERROR' : 'WARN';
+    const sevLabel = isErr ? labels.sevError : labels.sevWarn;
     const rowY = headerH + idx * rowH;
-    const pairLabel = truncateText(`${pair.skillA} ↔ ${pair.skillB}`, 56);
+    const pairLabel = truncateDisplayWidth(`${pair.skillA} ↔ ${pair.skillB}`, 56);
     const sharedList =
       pair.sharedPhrases.length > 0
         ? [...pair.sharedPhrases.slice(0, 3), ...pair.sharedTerms.slice(0, 5)]
@@ -346,15 +397,15 @@ export function renderCollisionsSvg(collisions: CollisionPair[]): string {
     const uniqueShared = Array.from(new Set(sharedList.filter((t) => t.trim().length > 0)));
     const sharedText =
       uniqueShared.length > 0
-        ? truncateText(`Shared: ${uniqueShared.join(', ')}`, 92)
-        : 'Shared trigger overlap detected';
+        ? truncateDisplayWidth(labels.collisionsSharedPrefix(uniqueShared.join(', ')), 76)
+        : labels.collisionsSharedFallback;
     const fillW = Math.max(4, Math.round(score * barW * 10) / 10);
 
     rows.push(
       `<g>`,
       `  <text x="24" y="${rowY + 15}" font-family="${SVG_MONO}" font-size="11.5" font-weight="600" fill="var(--rl-ink, #181715)">${escapeText(pairLabel)}</text>`,
       `  <rect x="628" y="${rowY + 2}" width="52" height="17" rx="8.5" fill="${accent}"/>`,
-      `  <text x="654" y="${rowY + 13.5}" text-anchor="middle" font-family="${SVG_FONT}" font-size="9" font-weight="700" letter-spacing="0.6" fill="#ffffff">${sevLabel}</text>`,
+      `  <text x="654" y="${rowY + 13.5}" text-anchor="middle" font-family="${SVG_FONT}" font-size="9" font-weight="700" letter-spacing="${badgeSpacing}" fill="#ffffff">${escapeText(sevLabel)}</text>`,
       `  <rect x="688" y="${rowY + 2}" width="48" height="17" rx="8.5" fill="var(--rl-surface-alt, #ebe6de)" stroke="var(--rl-border, #d8d1c7)"/>`,
       `  <text x="712" y="${rowY + 13.5}" text-anchor="middle" font-family="${SVG_MONO}" font-size="10" font-weight="700" fill="var(--rl-ink, #181715)">${pct}%</text>`,
       `  <rect x="24" y="${rowY + 24}" width="${barW}" height="8" rx="4" fill="var(--rl-surface-alt, #ebe6de)"/>`,
@@ -367,17 +418,17 @@ export function renderCollisionsSvg(collisions: CollisionPair[]): string {
     );
   });
 
-  const subtitle = `${top.length} shown of ${sorted.length} pair${sorted.length === 1 ? '' : 's'}`;
+  const subtitle = labels.collisionsSubtitle(top.length, sorted.length);
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 ${totalH}" width="760" height="${totalH}" role="img" aria-labelledby="${descId}">`,
-    `  <title id="${descId}">Top Skill Trigger Collisions (${sorted.length} pair${sorted.length === 1 ? '' : 's'})</title>`,
+    `  <title id="${descId}">${escapeText(labels.collisionsTitle(sorted.length))}</title>`,
     `  <rect x="0.5" y="0.5" width="759" height="${totalH - 1}" rx="12" fill="var(--rl-surface, #faf8f5)" stroke="var(--rl-border, #e2dcd3)"/>`,
-    `  <text x="24" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="1.2" fill="var(--rl-muted, #5c574f)">TOP SKILL TRIGGER COLLISIONS</text>`,
+    `  <text x="24" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="${headingSpacing}" fill="var(--rl-muted, #5c574f)">${escapeText(labels.collisionsHeading)}</text>`,
     `  <text x="736" y="26" text-anchor="end" font-family="${SVG_MONO}" font-size="10.5" fill="var(--rl-muted, #5c574f)">${escapeText(subtitle)}</text>`,
     ...rows.filter(Boolean).map((line) => `  ${line}`),
     hasMore
-      ? `  <text x="24" y="${totalH - 10}" font-family="${SVG_FONT}" font-size="10.5" fill="var(--rl-muted, #5c574f)">Showing top 10 highest-overlap pairs of ${sorted.length} total detected collisions.</text>`
+      ? `  <text x="24" y="${totalH - 10}" font-family="${SVG_FONT}" font-size="10.5" fill="var(--rl-muted, #5c574f)">${escapeText(labels.collisionsMoreFooter(sorted.length))}</text>`
       : '',
     `</svg>`,
   ]

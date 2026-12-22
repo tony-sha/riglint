@@ -1,5 +1,6 @@
+import { getRuleI18n, resolveAuditLocale } from '../i18n/index.js';
 import { RULE_METADATA } from '../types/index.js';
-import type { AgentId, AuditOptions, CollisionPair, Finding, RigInventory, SkillRecord } from '../types/index.js';
+import type { AgentId, AuditOptions, CollisionPair, Finding, ReportLocale, RigInventory, SkillRecord } from '../types/index.js';
 import { estimateTokens, redactText, shortHash } from '../utils/index.js';
 
 export const DEFAULT_COLLISION_WARN_THRESHOLD = 0.45;
@@ -263,7 +264,10 @@ function round3(n: number): number {
 export function analyzeCollisions(
   inventory: RigInventory,
   options?: AuditOptions,
+  localeArg?: ReportLocale,
 ): { collisions: CollisionPair[]; findings: Finding[] } {
+  const locale: ReportLocale = localeArg ?? resolveAuditLocale(inventory, options?.lang);
+  const isZh = locale === 'zh-CN';
   const warnThreshold = options?.collisionWarnThreshold ?? DEFAULT_COLLISION_WARN_THRESHOLD;
   const errorThreshold = options?.collisionErrorThreshold ?? DEFAULT_COLLISION_ERROR_THRESHOLD;
 
@@ -393,7 +397,9 @@ export function analyzeCollisions(
       const topPhrases = sharedPhrases.slice(0, 4);
 
       const [firstName, secondName] = cmpStr(a.name, b.name) <= 0 ? [a.name, b.name] : [b.name, a.name];
-      const suggestion = `Add distinct domain nouns and explicit exclusion clauses in "${firstName}" (e.g., "Do not use for ${secondName} tasks") and vice versa.`;
+      const suggestion = isZh
+        ? `在 "${firstName}" 中补充更具区分度的领域名词与显式排除边界（例如：“不适用于 ${secondName} 任务”），并在 "${secondName}" 中做双向说明。`
+        : `Add distinct domain nouns and explicit exclusion clauses in "${firstName}" (e.g., "Do not use for ${secondName} tasks") and vice versa.`;
 
       collisions.push({
         skillA: firstName,
@@ -406,6 +412,7 @@ export function analyzeCollisions(
       });
 
       const meta = RULE_METADATA['RL-COL-01'];
+      const i18n = getRuleI18n('RL-COL-01', locale);
       const pct = Math.round(score * 100);
       const locations = [
         { path: a.canonical.path, line: 1 },
@@ -421,9 +428,11 @@ export function analyzeCollisions(
         ruleId: 'RL-COL-01',
         pillar: meta.pillar,
         severity,
-        title: meta.title,
+        title: i18n.title,
         message: clip(
-          `Skills "${firstName}" and "${secondName}" have ${pct}% trigger overlap (cosine=${round3(tfidfCosine)}, phrase=${round3(phraseJaccard)}, intent=${round3(intentOverlap)}).`,
+          isZh
+            ? `技能 "${firstName}" 与 "${secondName}" 的触发重叠度达 ${pct}%（cosine=${round3(tfidfCosine)}, phrase=${round3(phraseJaccard)}, intent=${round3(intentOverlap)}）。`
+            : `Skills "${firstName}" and "${secondName}" have ${pct}% trigger overlap (cosine=${round3(tfidfCosine)}, phrase=${round3(phraseJaccard)}, intent=${round3(intentOverlap)}).`,
           MAX_MESSAGE_LEN,
         ),
         locations,
@@ -447,20 +456,25 @@ export function analyzeCollisions(
     const catchAll = isGenericCatchAll(desc);
     if (descTokens < 8 || catchAll) {
       const meta = RULE_METADATA['RL-COL-02'];
-      const reason = catchAll ? 'uses generic catch-all phrasing' : `is too short (${descTokens} tokens < 8)`;
+      const i18n = getRuleI18n('RL-COL-02', locale);
+      const reason = isZh
+        ? (catchAll ? '使用了泛化的兜底套话' : `过短（${descTokens} tokens < 8）`)
+        : (catchAll ? 'uses generic catch-all phrasing' : `is too short (${descTokens} tokens < 8)`);
       findings.push({
         id: shortHash(`RL-COL-02:${v.name}:${v.canonical.path}`),
         ruleId: 'RL-COL-02',
         pillar: meta.pillar,
         severity: 'warn',
-        title: meta.title,
+        title: i18n.title,
         message: clip(
-          `Skill "${v.name}" trigger description ${reason}, reducing routing accuracy.`,
+          isZh
+            ? `技能 "${v.name}" 的触发描述${reason}，会降低路由准确度。`
+            : `Skill "${v.name}" trigger description ${reason}, reducing routing accuracy.`,
           MAX_MESSAGE_LEN,
         ),
         locations: [{ path: v.canonical.path, line: 1 }],
         evidence: clip(redactText(desc), MAX_EVIDENCE_LEN),
-        suggestion: meta.remediationSummary,
+        suggestion: i18n.remediationSummary,
         estimatedStartupTokensSaved: 0,
         estimatedOnDemandTokensSaved: 0,
       });
@@ -473,20 +487,23 @@ export function analyzeCollisions(
     const entry = nearCollisionSkills.get(name)!;
     if (entry.skill.hasNegativeBoundaryCue) continue;
     const meta = RULE_METADATA['RL-COL-03'];
+    const i18n = getRuleI18n('RL-COL-03', locale);
     const partners = Array.from(new Set(entry.partners)).sort(cmpStr).slice(0, 3);
     findings.push({
       id: shortHash(`RL-COL-03:${name}:${entry.skill.canonical.path}`),
       ruleId: 'RL-COL-03',
       pillar: meta.pillar,
       severity: 'info',
-      title: meta.title,
+      title: i18n.title,
       message: clip(
-        `Skill "${name}" overlaps with ${partners.join(', ')} (max ${Math.round(entry.maxScore * 100)}%) and lacks explicit negative-boundary cues (e.g., "do not use for..." or "仅用于/不适用于").`,
+        isZh
+          ? `技能 "${name}" 与 ${partners.join(', ')} 存在重叠（最高 ${Math.round(entry.maxScore * 100)}%），且缺少显式负向边界说明（如“仅用于/不适用于”或 "do not use for..."）。`
+          : `Skill "${name}" overlaps with ${partners.join(', ')} (max ${Math.round(entry.maxScore * 100)}%) and lacks explicit negative-boundary cues (e.g., "do not use for..." or "仅用于/不适用于").`,
         MAX_MESSAGE_LEN,
       ),
       locations: [{ path: entry.skill.canonical.path, line: 1 }],
       evidence: clip(`partners=[${partners.join(', ')}], maxScore=${round3(entry.maxScore)}`, MAX_EVIDENCE_LEN),
-      suggestion: meta.remediationSummary,
+      suggestion: i18n.remediationSummary,
       estimatedStartupTokensSaved: 0,
       estimatedOnDemandTokensSaved: 0,
     });

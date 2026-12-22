@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { auditInventory } from '../analyze/index.js';
 import { scanRig } from '../discover/index.js';
 import { formatMarkdownReport, formatSarifReport } from '../format/index.js';
+import { normalizeLocaleOption } from '../i18n/index.js';
 import { renderHtmlReport } from '../render/index.js';
 import type { RedactOptions, RigInventory, RigLintReport } from '../types/index.js';
 import { redactReport } from '../utils/index.js';
@@ -63,6 +64,11 @@ export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = Object.fre
         projectOnly: { type: 'boolean', description: 'Scan only project files, skipping global configs.' },
         globalOnly: { type: 'boolean', description: 'Scan only global agent configs.' },
         deterministic: { type: 'boolean', description: 'Omit wall-clock timestamp for reproducible output.' },
+        lang: {
+          type: 'string',
+          enum: ['auto', 'en', 'zh-CN', 'zh'],
+          description: 'Report language (auto detects input content; zh-TW/zh-HK map to Simplified zh-CN).',
+        },
       },
       additionalProperties: false,
     },
@@ -84,6 +90,11 @@ export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = Object.fre
         projectOnly: { type: 'boolean', description: 'Scan only project files.' },
         globalOnly: { type: 'boolean', description: 'Scan only global agent configs.' },
         mcpTokensPerServer: { type: 'number', description: 'Estimated tokens per enabled MCP server (default 1800).' },
+        lang: {
+          type: 'string',
+          enum: ['auto', 'en', 'zh-CN', 'zh'],
+          description: 'Report language (auto detects input content; zh-TW/zh-HK map to Simplified zh-CN).',
+        },
       },
       additionalProperties: false,
     },
@@ -104,6 +115,11 @@ export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = Object.fre
         targetDir: { type: 'string', description: 'Project directory to scan (defaults to cwd).' },
         projectOnly: { type: 'boolean', description: 'Scan only project skills.' },
         globalOnly: { type: 'boolean', description: 'Scan only global skills.' },
+        lang: {
+          type: 'string',
+          enum: ['auto', 'en', 'zh-CN', 'zh'],
+          description: 'Report language (auto detects input content; zh-TW/zh-HK map to Simplified zh-CN).',
+        },
       },
       additionalProperties: false,
     },
@@ -132,6 +148,11 @@ export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = Object.fre
         projectOnly: { type: 'boolean', description: 'Scan only project files.' },
         globalOnly: { type: 'boolean', description: 'Scan only global agent configs.' },
         deterministic: { type: 'boolean', description: 'Omit wall-clock timestamp for reproducible output.' },
+        lang: {
+          type: 'string',
+          enum: ['auto', 'en', 'zh-CN', 'zh'],
+          description: 'Report language (auto detects input content; zh-TW/zh-HK map to Simplified zh-CN).',
+        },
       },
       required: ['outputPath', 'format'],
       additionalProperties: false,
@@ -318,7 +339,16 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
       typeof args.mcpTokensPerServer === 'number' && Number.isFinite(args.mcpTokensPerServer) && args.mcpTokensPerServer >= 0
         ? args.mcpTokensPerServer
         : undefined;
+    // MCP & Pi NEVER consult process.env.RIGLINT_LANG / LC_ALL / LANG (design-v2 §1.3).
+    let langOption: 'auto' | 'en' | 'zh-CN' = 'auto';
+    if (args.lang !== undefined) {
+      if (typeof args.lang !== 'string') {
+        throw new Error('Invalid lang parameter: expected string ("auto", "en", "zh-CN", or "zh").');
+      }
+      langOption = normalizeLocaleOption(args.lang);
+    }
     const rawReport = auditInventory(inventory, {
+      lang: langOption,
       generatedAt: args.deterministic === true ? null : new Date().toISOString(),
       toolVersion,
       mcpTokensPerServer,
@@ -341,6 +371,7 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
               schemaVersion: report.schemaVersion,
               toolVersion: report.toolVersion,
               redacted: report.redacted,
+              locale: report.locale,
               mode: report.mode,
               summary: report.summary,
               score: report.score,
@@ -358,6 +389,7 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
             const taxFindings = report.findings.filter((f) => f.pillar === 'context-budget');
             return okJsonResult({
               redacted: report.redacted,
+              locale: report.locale,
               score: report.score.pillars['context-budget'],
               contextTax: report.contextTax,
               findings: taxFindings,
@@ -372,6 +404,7 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
             );
             return okJsonResult({
               redacted: report.redacted,
+              locale: report.locale,
               skills: report.summary.skills,
               uniqueSkills: report.summary.uniqueSkills,
               collisions: report.collisions,
@@ -398,15 +431,16 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
             let content: string;
             if (format === 'html') {
               content = renderHtmlReport(report, {
+                lang: report.locale,
                 generatedAt: report.generatedAt,
                 redact: false,
               });
             } else if (format === 'json') {
               content = `${JSON.stringify(report, null, 2)}\n`;
             } else if (format === 'md') {
-              content = `${formatMarkdownReport(report, { redact: false })}\n`;
+              content = `${formatMarkdownReport(report, { lang: report.locale, redact: false })}\n`;
             } else {
-              content = `${formatSarifReport(report, { redact: false })}\n`;
+              content = `${formatSarifReport(report, { lang: report.locale, redact: false })}\n`;
             }
             const result = sandbox.write(outputPath, content, { overwrite });
             return okJsonResult({

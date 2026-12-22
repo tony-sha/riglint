@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-qpsczJoBlN0sLHth4Jad+xhB5E5WQ2zUHoI/7dcAM78='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-1xQSWlS4ZeEVj50NS7HbQtHCi3lcHNmX6AOIMxIMXYY='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none';">
   <title>riglint Playground — Local AI Agent Rig Auditor</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./styles.css">
@@ -29,6 +29,12 @@
         <button type="button" class="pg-chip is-active" data-preset="bloated-monorepo">Bloated Monorepo Rig</button>
         <button type="button" class="pg-chip" data-preset="colliding-skills">Colliding 12-Skill Setup</button>
         <button type="button" class="pg-chip" data-preset="clean-reference">Clean Reference Rig</button>
+      </div>
+      <div class="pg-lang-group" role="group" aria-label="Report language">
+        <span class="pg-label">Report:</span>
+        <button type="button" class="pg-chip is-active" data-lang="auto" aria-pressed="true">Auto</button>
+        <button type="button" class="pg-chip" data-lang="en" aria-pressed="false">EN</button>
+        <button type="button" class="pg-chip" data-lang="zh-CN" aria-pressed="false">中文</button>
       </div>
       <div class="pg-status" id="pg-status" role="status" aria-live="polite">Ready</div>
     </section>
