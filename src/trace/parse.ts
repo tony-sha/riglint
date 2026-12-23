@@ -629,6 +629,90 @@ function splitPhysicalLines(content: string): string[] {
   return parts;
 }
 
+interface LineValidationResult {
+  event: RigRuntimeEvent | null;
+  reason: TraceDropReason | null;
+}
+
+function validateStatelessLine(line: string): LineValidationResult {
+  // Step 2: UTF-8 byte length
+  if (utf8ByteLength(line) > MAX_LINE_BYTES) {
+    return { event: null, reason: 'line_too_long' };
+  }
+
+  // Step 3: strict UTF-8 decode (unpaired surrogates are not valid UTF-8) + strict JSON
+  if (hasUnpairedSurrogate(line)) {
+    return { event: null, reason: 'invalid_json' };
+  }
+  const entries = parseStrictJsonObject(line);
+  if (entries === null) {
+    return { event: null, reason: 'invalid_json' };
+  }
+
+  // Step 4: depth limit (root object may only contain scalars)
+  for (const value of entries.values()) {
+    if (value.t === 'object' || value.t === 'array') {
+      return { event: null, reason: 'too_deep' };
+    }
+  }
+
+  // Step 5: field count
+  if (entries.size > MAX_FIELDS) {
+    return { event: null, reason: 'too_many_fields' };
+  }
+
+  // Step 6: schemaVersion
+  const schemaVersion = parseCanonicalNonNegativeInteger(entries.get('schemaVersion'));
+  if (schemaVersion === null) {
+    return { event: null, reason: 'invalid_field' };
+  }
+  if (schemaVersion !== 1) {
+    return { event: null, reason: 'unsupported_schema' };
+  }
+
+  // Step 7: kind
+  const kindValue = entries.get('kind');
+  if (!kindValue || kindValue.t !== 'string') {
+    return { event: null, reason: 'invalid_field' };
+  }
+  const kindString = kindValue.v;
+  if (!isEventKind(kindString)) {
+    return { event: null, reason: 'unknown_kind' };
+  }
+  const kind = kindString;
+
+  // Step 8: per-kind allowlist
+  const allowed = ALLOWED_KEYS[kind];
+  for (const key of entries.keys()) {
+    if (!allowed.has(key)) {
+      return { event: null, reason: 'unknown_field' };
+    }
+  }
+
+  // Step 9: string code point length
+  for (const value of entries.values()) {
+    if (value.t === 'string' && codePointLength(value.v) > MAX_STRING_CODE_POINTS) {
+      return { event: null, reason: 'string_too_long' };
+    }
+  }
+
+  // Step 10: required/optional fields, types, ranges, mutual exclusion
+  const event = validateAndBuildEvent(entries, kind);
+  if (event === null) {
+    return { event: null, reason: 'invalid_field' };
+  }
+  return { event, reason: null };
+}
+
+export function validateTraceEventLine(line: string): RigRuntimeEvent | null {
+  let candidate = line;
+  if (candidate.length > 0 && candidate.charCodeAt(candidate.length - 1) === 0x0d) {
+    candidate = candidate.slice(0, -1);
+  }
+  if (isBlankLine(candidate)) return null;
+  return validateStatelessLine(candidate).event;
+}
+
 export function parseTraceText(traceText: string): ParsedTrace {
   const inputBytes = utf8ByteLength(traceText);
   let content = traceText;
@@ -665,84 +749,13 @@ export function parseTraceText(traceText: string): ParsedTrace {
   let stopReason: 'eof' | 'event_limit' = 'eof';
 
   const processLine = (line: string): void => {
-    // Step 2: UTF-8 byte length
-    if (utf8ByteLength(line) > MAX_LINE_BYTES) {
-      drop('line_too_long');
+    // Steps 2-10: stateless line validation
+    const validated = validateStatelessLine(line);
+    if (validated.reason !== null) {
+      drop(validated.reason);
       return;
     }
-
-    // Step 3: strict UTF-8 decode (unpaired surrogates are not valid UTF-8) + strict JSON
-    if (hasUnpairedSurrogate(line)) {
-      drop('invalid_json');
-      return;
-    }
-    const entries = parseStrictJsonObject(line);
-    if (entries === null) {
-      drop('invalid_json');
-      return;
-    }
-
-    // Step 4: depth limit (root object may only contain scalars)
-    for (const value of entries.values()) {
-      if (value.t === 'object' || value.t === 'array') {
-        drop('too_deep');
-        return;
-      }
-    }
-
-    // Step 5: field count
-    if (entries.size > MAX_FIELDS) {
-      drop('too_many_fields');
-      return;
-    }
-
-    // Step 6: schemaVersion
-    const schemaVersion = parseCanonicalNonNegativeInteger(entries.get('schemaVersion'));
-    if (schemaVersion === null) {
-      drop('invalid_field');
-      return;
-    }
-    if (schemaVersion !== 1) {
-      drop('unsupported_schema');
-      return;
-    }
-
-    // Step 7: kind
-    const kindValue = entries.get('kind');
-    if (!kindValue || kindValue.t !== 'string') {
-      drop('invalid_field');
-      return;
-    }
-    const kindString = kindValue.v;
-    if (!isEventKind(kindString)) {
-      drop('unknown_kind');
-      return;
-    }
-    const kind = kindString;
-
-    // Step 8: per-kind allowlist
-    const allowed = ALLOWED_KEYS[kind];
-    for (const key of entries.keys()) {
-      if (!allowed.has(key)) {
-        drop('unknown_field');
-        return;
-      }
-    }
-
-    // Step 9: string code point length
-    for (const value of entries.values()) {
-      if (value.t === 'string' && codePointLength(value.v) > MAX_STRING_CODE_POINTS) {
-        drop('string_too_long');
-        return;
-      }
-    }
-
-    // Step 10: required/optional fields, types, ranges, mutual exclusion
-    const event = validateAndBuildEvent(entries, kind);
-    if (event === null) {
-      drop('invalid_field');
-      return;
-    }
+    const event = validated.event as RigRuntimeEvent;
 
     // Step 11: duplicate eventId among accepted events only
     if (acceptedEventIds.has(event.eventId)) {
