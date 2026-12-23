@@ -18,6 +18,7 @@ import {
   type McpConfigFormat,
 } from '../discover/paths.js';
 import { sha256Hex } from '../utils/hash.js';
+import { resolveMcpTransport } from '../utils/mcp-transport.js';
 import { scrubUrlOriginPath } from '../utils/redact.js';
 import { AdapterError } from './errors.js';
 import type { ReadMcpServerLaunchSpecOptions } from './types.js';
@@ -155,25 +156,6 @@ function fingerprintJsonEntry(raw: Record<string, unknown>, format: McpConfigFor
   return { cmd, args, urlOriginPath };
 }
 
-function resolveTransport(
-  explicit: string | null,
-  command: string | null,
-  url: string | null
-): 'stdio' | 'http' | 'sse' | 'unknown' {
-  const norm = explicit?.trim().toLowerCase() ?? null;
-  if (norm === 'stdio' || norm === 'local') return 'stdio';
-  if (norm === 'http' || norm === 'streamable-http' || norm === 'streamable_http' || norm === 'remote') {
-    return 'http';
-  }
-  if (norm === 'sse') return 'sse';
-  if (command) return 'stdio';
-  if (url) {
-    if (/\/sse(?:\/|$|\?|#)/i.test(url)) return 'sse';
-    return 'http';
-  }
-  return 'unknown';
-}
-
 function readStringEnv(rawEnv: unknown): Record<string, string> {
   const env: Record<string, string> = {};
   if (!isPlainObject(rawEnv)) return env;
@@ -301,7 +283,7 @@ export function readMcpServerLaunchSpec(
     };
     verifyHash(fp, server.configHash);
 
-    const transport = resolveTransport(entry.explicitTransport, entry.command, entry.url);
+    const transport = resolveMcpTransport(entry.explicitTransport, entry.command, entry.url);
     if (typeof entry.command !== 'string' || entry.command.trim() === '' || transport !== 'stdio') {
       throw new AdapterError('MCP_PROBE_NO_COMMAND');
     }
@@ -382,7 +364,7 @@ export function readMcpServerLaunchSpec(
       : typeof rawEntry.serverUrl === 'string'
         ? (rawEntry.serverUrl as string)
         : null;
-  const transport = resolveTransport(explicitTransport, fp.cmd, rawUrlForTransport);
+  const transport = resolveMcpTransport(explicitTransport, fp.cmd, rawUrlForTransport);
 
   if (typeof fp.cmd !== 'string' || fp.cmd.trim() === '' || transport !== 'stdio') {
     throw new AdapterError('MCP_PROBE_NO_COMMAND');

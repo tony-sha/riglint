@@ -68,7 +68,7 @@ These rules are evaluated only by `riglint trace` / the `riglint_runtime_trace` 
 | `RL-RUN-02` | `trigger-clarity` | `warn` | Two distinct canonical skill groups activated in the same session and turn form a static collision pair. |
 | `RL-RUN-03` | `sync-structure` | `warn` | An MCP server failed to start or failed a tool call in a traced session (`ok=false`). |
 | `RL-RUN-04` | `context-budget` | `warn` | MCP start/call duration crossed latency thresholds (defaults: start warn 2,000 ms / error 10,000 ms; call warn 1,000 ms / error 5,000 ms). |
-| `RL-RUN-05` | `rule-hygiene` | `info` | An enabled MCP server had no start/call event across all complete matched sessions. |
+| `RL-RUN-05` | `rule-hygiene` | `info` | An enabled launchable stdio MCP server (non-empty command) had no start/call event across all complete matched sessions; non-stdio transports and blank/non-launchable stdio records are excluded. |
 | `RL-RUN-06` | `context-budget` | `warn` | Runtime startup tokens deviate from the static estimate beyond thresholds (defaults: abs 1,000 / rel 0.2 warn; abs 5,000 / rel 0.5 error). |
 
 Full event protocol, budgets, and the fingerprint algorithm live in [runtime-trace-protocol.md](runtime-trace-protocol.md).

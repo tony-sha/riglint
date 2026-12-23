@@ -73,7 +73,7 @@ riglint 生成单文件、严格 CSP 锁定的 HTML 报告，内置 3 张纯 SVG
 | `RL-RUN-02` | 两个具有静态冲突关系的不同规范技能组在同一轮次内同时激活。 |
 | `RL-RUN-03` | MCP 服务启动失败或工具调用失败。 |
 | `RL-RUN-04` | MCP 启动或工具调用耗时达到配置的警告或错误阈值。 |
-| `RL-RUN-05` | 已启用的 MCP 服务在所有完整匹配会话中均无启动或调用事件。 |
+| `RL-RUN-05` | 已启用且可启动（command 非空）的 stdio MCP 服务在所有完整匹配会话中均无启动或调用事件（HTTP/SSE/unknown 等不可观测 transport 与不可启动或 command 为空白的 stdio 记录不参与）。 |
 | `RL-RUN-06` | 运行时启动 token 偏离静态上下文税估算，超过配置阈值。 |
 
 ---
@@ -152,8 +152,8 @@ riglint probe skill demo-skill . --json
 ```
 
 - **退出码**：成功为 `0`；固定错误码失败为 `1`，stderr 仅输出 `riglint: <CODE>`，不包含路径、原始参数、命令、URL 或工具内容。`trace-watch` 在 `--once`、达到 `--max-updates` 或被信号中断时退出 `0`。
-- **隐私**：轨迹与探针摘要只包含哈希后的 12 位十六进制 ID、计数、固定枚举与限幅耗时。所有轨迹、适配器、watch 与探针命令均拒绝 `--no-redact`。轨迹写入器拒绝对损坏或半行轨迹追加。
-- **安全披露**：`mcp-proxy` 将子进程 stderr 原样转发（不写入轨迹）。`probe mcp` 会启动配置的本地 MCP 命令并仅跳过 `tools/call`，服务端进程自身可能访问网络。探针的 `configHash` 只绑定 `command`/`args`/URL 的 origin+path，不覆盖 `env`/`cwd`，因此扫描后仅修改这两项不会被发现。`trace-watch` 的静态基线只在启动时扫描一次，运行期间不刷新，需重启刷新。无 duration 字段的 Codex JSONL 回放耗时近似为 0。`probe skill` 只读取内存中的元数据，绝不执行脚本。
+- **隐私**：轨迹只包含哈希后的 12 位十六进制 ID、计数、固定枚举与限幅耗时。`probe mcp` 失败输出会附带固定的阶段/原因/退出诊断、计数与分类、总长度最多 160 个 Unicode 码点（截断含尾部 `...`）且经固定占位符脱敏的有界 stdout 预览（绝不写入轨迹），以及固定的 stderr 摘要；绝不输出原始 stderr。脱敏属于尽力而为的启发式规则，无法保证移除所有密钥；请避免向服务端 stdout/stderr 输出密钥，不要将预览视为完整净化器。所有轨迹、适配器、watch 与探针命令均拒绝 `--no-redact`。轨迹写入器拒绝对损坏或半行轨迹追加。
+- **安全披露**：`mcp-proxy` 将子进程 stderr 原样转发（不写入轨迹）。`probe mcp` 会启动配置的本地 MCP 命令并仅跳过 `tools/call`，服务端进程自身可能访问网络。`probe mcp` 严格按 MCP 协议版本 `2025-03-26` 协商（服务端返回其他版本会以 `version_mismatch` 失败，返回中省略版本字段则可接受），并在 JSON/TOML 中接受大小写不敏感、去除首尾空白后的 transport 别名 `stdio`/`local`、`http`/`streamable-http`/`streamable_http`/`remote` 与 `sse`（显式 transport 优先于 `command`/`url`），同时保持既有固定 CLI 错误码/退出码契约（探针运行失败退出 `1` 并在 stdout/JSON 输出 `ok: false`；配置/用法错误退出 `1` 且 stderr 仅输出 `riglint: <CODE>`）。探针的 `configHash` 只绑定 `command`/`args`/URL 的 origin+path，不覆盖 `env`/`cwd`，因此扫描后仅修改这两项不会被发现。`trace-watch` 的静态基线只在启动时扫描一次，运行期间不刷新，需重启刷新。无 duration 字段的 Codex JSONL 回放耗时近似为 0。`probe skill` 只读取内存中的元数据，绝不执行脚本。
 
 Claude Code hooks 配置、代理包装、管道示例、错误码与完整隐私披露见 [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters.md)。
 
@@ -164,7 +164,7 @@ Claude Code hooks 配置、代理包装、管道示例、错误码与完整隐�
 - **默认只读**：静态审计、`manifest`、`trace`、`trace-watch`、`hook`、`adapter codex-exec` 与 `probe skill` 绝不修改用户文件、执行脚本或发起网络请求。只有在显式调用相应命令时才会启动子进程：`mcp-proxy` 运行 `--` 后的命令，`probe mcp` 启动配置的本地 MCP 服务（仅执行 `initialize` + `tools/list`；服务端进程自身可能使用网络）。riglint 自身不发起任何网络请求。`probe skill` 绝不执行 Skill 脚本。
 - **白名单 MCP 解析**：原始 `env`、`headers`、`oauth`、`args`、`url`、`history`、`userID`、`email` 绝不进入内存数据结构或报告。
 - **敏感路径黑名单**：跳过 `.env*`、私钥、`.npmrc`、`credentials.json`、`~/.ssh`、`~/.aws` 等敏感文件。
-- **默认脱敏**：所有 HTML / Markdown / SARIF / JSON / MCP / Pi 输出默认脱敏家目录路径、URL 用户信息、Webhook、JWT、PEM 与各类 API Key 前缀。
+- **默认脱敏（尽力而为）**：所有 HTML / Markdown / SARIF / JSON / MCP / Pi 输出默认脱敏家目录路径、URL 用户信息、Webhook、JWT、PEM 与各类 API Key 前缀。基于规则的脱敏属于启发式手段，无法保证移除所有密钥；请勿在提示词/配置中放置密钥，也不要将输出或预览视为完整净化器。
 - **Fail-Closed 导出沙箱**：MCP 与 Pi 仅在显式配置 `--output-dir` / `RIGLINT_OUTPUT_DIR` 后允许写盘，并在创建目录前完成扩展名白名单、10 MiB UTF-8 字节上限、符号链接（`O_NOFOLLOW`）、NTFS ADS 及路径逃逸校验。
 
 ---

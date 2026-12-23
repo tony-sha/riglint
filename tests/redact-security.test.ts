@@ -86,11 +86,60 @@ describe('redactText adversarial secret & path scrubbing', () => {
     }
   });
 
-  it('redacts key-value secrets >= 12 chars while leaving short values intact', () => {
+  it('redacts key-value secrets including short, prefixed/suffixed, quoted, and JSON keys', () => {
     expect(redactText('{"apiKey": "mySuperSecret12345"}')).toBe('{"apiKey": "[REDACTED]"}');
     expect(redactText("secret = 'anotherLongSecret99'")).toBe("secret = '[REDACTED]'");
     expect(redactText('PASSWORD=veryLongPassword123')).toBe('PASSWORD=[REDACTED]');
-    expect(redactText('token=short')).toBe('token=short');
+    expect(redactText('token=short')).toBe('token=[REDACTED]');
+
+    const cases: Array<[string, string]> = [
+      ['JWT_SECRET=shh', 'shh'],
+      ['OPENAI_API_KEY=abc', 'abc'],
+      ['MY_PASSWORD=hunter2', 'hunter2'],
+      ['DB_PASSWORD=hunter2', 'hunter2'],
+      ['CUSTOM_TOKEN=abc123', 'abc123'],
+      ['MY_CLIENT_SECRET=clientsecret', 'clientsecret'],
+      ['jwt_secret=lowercase', 'lowercase'],
+      ['token=abcdefghijklmnopqrst', 'abcdefghijklmnopqrst'],
+      ['"JWT_SECRET": "quotedsecret"', 'quotedsecret'],
+      ["'MY_PASSWORD': 'singlequoted'", 'singlequoted'],
+    ];
+    for (const [sample, secret] of cases) {
+      const out = redactText(sample);
+      expect(out, sample).not.toContain(secret);
+      expect(out, sample).toContain('[REDACTED]');
+    }
+    expect(redactText('{"JWT_SECRET":"x"}')).toBe('{"JWT_SECRET":"[REDACTED]"}');
+    expect(redactText("secret = 'anotherLongSecret99'")).toBe("secret = '[REDACTED]'");
+  });
+
+  it('redacts values following placeholder keys and leaves unrelated words intact', () => {
+    expect(redactText('[REDACTED_ENV]=secretvalue')).toBe('[REDACTED_ENV]=[REDACTED]');
+    expect(redactText('"[REDACTED_ENV]": "secretvalue"')).toBe('"[REDACTED_ENV]": "[REDACTED]"');
+    expect(redactText('[REDACTED]=secretvalue')).toBe('[REDACTED]=[REDACTED]');
+    expect(redactText('"[REDACTED]": "secretvalue"')).toBe('"[REDACTED]": "[REDACTED]"');
+    expect(redactText('MODE=ok token=tok api_key=key')).toBe(
+      'MODE=ok token=[REDACTED] api_key=[REDACTED]',
+    );
+  });
+
+  it('redacts camelCase, dot-suffix, numeric-suffix sensitive keys without touching ordinary words', () => {
+    expect(redactText('openaiApiKey=abcdef')).toBe('openaiApiKey=[REDACTED]');
+    expect(redactText('myAccessToken=tokvalue')).toBe('myAccessToken=[REDACTED]');
+    expect(redactText('myClientSecret=sec')).toBe('myClientSecret=[REDACTED]');
+    expect(redactText('dbPassword=hunter2')).toBe('dbPassword=[REDACTED]');
+    expect(redactText('userPassword=pass')).toBe('userPassword=[REDACTED]');
+    expect(redactText('password.raw=hunter2')).toBe('password.raw=[REDACTED]');
+    expect(redactText('secret123=abc')).toBe('secret123=[REDACTED]');
+    expect(redactText('monkey=value')).toBe('monkey=value');
+  });
+
+  it('redacts escaped JSON sensitive values and preserves unrelated query parameters', () => {
+    expect(redactText('{\\"token\\":\\"secret\\"}')).toBe('{\\"token\\":\\"[REDACTED]\\"}');
+    expect(redactText('{\\"token\\":\\"secret\\"}'.replace(/\\"/g, '"'))).toBe(
+      '{"token":"[REDACTED]"}',
+    );
+    expect(redactText('token=abc&foo=bar')).toBe('token=[REDACTED]&foo=bar');
   });
 
   it('redacts POSIX, Windows, MSYS, WSL, URL-encoded, UNC, and end-of-string home paths', () => {

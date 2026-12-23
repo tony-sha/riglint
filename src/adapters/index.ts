@@ -1,4 +1,5 @@
 export { AdapterError, TraceWriterError } from './errors.js';
+export type { AdapterErrorDetail, AdapterErrorOptions } from './errors.js';
 export type {
   AdapterErrorCode,
   TraceWriterErrorCode,
@@ -17,6 +18,10 @@ export type {
   ReadMcpServerLaunchSpecOptions,
   McpProbeOptions,
   McpProbeResult,
+  McpProbeFailureStage,
+  McpProbeFailureReason,
+  McpProbeStdoutClassification,
+  McpProbeStderrClassification,
   SkillProbeOptions,
   SkillProbeResult,
 } from './types.js';

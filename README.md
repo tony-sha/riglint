@@ -73,7 +73,7 @@ Runtime trace analysis compares observed agent events with the same static basel
 | `RL-RUN-02` | Two distinct canonical skill groups with a static collision pair activated in the same turn. |
 | `RL-RUN-03` | MCP server startup failure or tool-call failure. |
 | `RL-RUN-04` | MCP startup or tool-call latency reaching the configured warning or error threshold. |
-| `RL-RUN-05` | Enabled MCP servers with no start or call events across complete matched sessions. |
+| `RL-RUN-05` | Enabled launchable stdio MCP servers (non-empty command) with no start or call events across complete matched sessions (HTTP/SSE/unknown transports and non-launchable or blank-command stdio records excluded). |
 | `RL-RUN-06` | Runtime startup tokens deviating from the static context-tax estimate beyond configured thresholds. |
 
 ---
@@ -160,8 +160,8 @@ riglint probe skill demo-skill . --json
 ```
 
 - **Exit codes**: `0` success; `1` fixed-code failure with stderr `riglint: <CODE>` and no paths, raw tokens, commands, URLs, or tool content. `trace-watch` exits `0` on `--once`, `--max-updates`, or signal cancellation.
-- **Privacy**: traces and probe summaries contain only hashed 12-hex IDs, counts, fixed enums, and clamped durations. All runtime trace, adapter, watch, and probe commands reject `--no-redact`. The trace writer refuses to append to corrupt or half-written traces.
-- **Safety & disclosures**: `mcp-proxy` forwards the child server's stderr byte-for-byte (not recorded in the trace). `probe mcp` launches the configured local MCP server and only skips `tools/call`; the server process itself may access the network. The probe's `configHash` binds `command`/`args`/URL origin+path but not `env`/`cwd`, so post-scan edits to only `env`/`cwd` are not detected. `trace-watch` scans the static baseline once and does not refresh it until restarted. Codex JSONL replay without duration fields yields near-zero durations. `probe skill` reads only in-memory metadata and never executes scripts.
+- **Privacy**: traces contain only hashed 12-hex IDs, counts, fixed enums, and clamped durations. `probe mcp` failure output adds fixed stage/reason/exit diagnostics, counts/classifications, a bounded sanitized stdout preview (total length at most 160 Unicode code points including the trailing `...` when truncated, with fixed redaction placeholders; never written to the trace), and a fixed stderr summary; raw stderr is never emitted. Redaction is a best-effort heuristic and cannot guarantee every secret is removed; avoid emitting secrets to server stdout/stderr and do not treat the preview as a complete sanitizer. All runtime trace, adapter, watch, and probe commands reject `--no-redact`. The trace writer refuses to append to corrupt or half-written traces.
+- **Safety & disclosures**: `mcp-proxy` forwards the child server's stderr byte-for-byte (not recorded in the trace). `probe mcp` launches the configured local MCP server and only skips `tools/call`; the server process itself may access the network. `probe mcp` negotiates the strict MCP protocol version `2025-03-26` (a mismatched returned version fails as `version_mismatch`; an omitted returned version field is tolerated), accepts the JSON/TOML transport aliases `stdio`/`local`, `http`/`streamable-http`/`streamable_http`/`remote`, and `sse` case-insensitively with whitespace trimmed and a recognized explicit transport overriding `command`/`url`, and preserves the fixed CLI error-code/exit-code contract (runtime probe failures exit `1` and report `ok: false` on stdout/JSON; fixed configuration/usage errors exit `1` and print only `riglint: <CODE>` on stderr). The probe's `configHash` binds `command`/`args`/URL origin+path but not `env`/`cwd`, so post-scan edits to only `env`/`cwd` are not detected. `trace-watch` scans the static baseline once and does not refresh it until restarted. Codex JSONL replay without duration fields yields near-zero durations. `probe skill` reads only in-memory metadata and never executes scripts.
 
 See [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters.md) for hook configuration, proxy wrappers, pipeline examples, error codes, and the full privacy disclosures.
 
@@ -215,7 +215,7 @@ See [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters
 - **Allowlist-only MCP parsing**: Raw `env`, `headers`, `oauth`, `args`, `url`, `history`, `userID`, and `email` fields never enter `RigInventory`.
 - **Sensitive path denylist**: Never reads `.env*`, private keys, `.npmrc`, `credentials.json`, `~/.ssh`, or `~/.aws`.
 - **Symlink escape & FIFO guards**: Project containment checked via `realpath` + `path.relative`; non-regular files skipped via `stat.isFile()`.
-- **Default-on redaction**: Home paths, userinfo URLs, query tokens, webhooks, JWTs, PEM blocks, and API key prefixes are scrubbed across HTML, Markdown, SARIF, JSON, MCP, and Pi outputs.
+- **Default-on redaction (best-effort)**: Home paths, userinfo URLs, query tokens, webhooks, JWTs, PEM blocks, and API key prefixes are scrubbed across HTML, Markdown, SARIF, JSON, MCP, and Pi outputs. Pattern-based redaction is heuristic and cannot guarantee removal of every secret; do not put secrets in prompts/configs and do not treat outputs or previews as a complete sanitizer.
 - **Fail-closed export sandbox**: MCP/Pi writes reject path traversal, symlinks (`O_NOFOLLOW`), NTFS ADS, Windows drive-relative paths, disallowed extensions, and payloads over 10 MiB UTF-8 before creating any directory.
 
 ---
