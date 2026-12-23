@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/tony-sha/riglint/actions/workflows/ci.yml/badge.svg)](https://github.com/tony-sha/riglint/actions/workflows/ci.yml)
 [![skills.sh](https://img.shields.io/badge/skills.sh-riglint-111827)](https://skills.sh/tony-sha/riglint)
+[![Glama MCP server](https://glama.ai/mcp/servers/tony-sha/riglint/badges/score.svg)](https://glama.ai/mcp/servers/tony-sha/riglint)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](./package.json)
 
