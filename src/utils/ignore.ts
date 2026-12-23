@@ -52,7 +52,6 @@ export const IGNORED_DIR_PREFIXES: readonly string[] = IGNORED_PROJECT_DIRS.map(
 
 const DEPENDENCY_SEGMENTS = new Set(IGNORED_DEPENDENCY_DIRS);
 const BUILD_SEGMENTS = new Set(IGNORED_BUILD_DIRS);
-const PROJECT_SEGMENTS = new Set([...DEPENDENCY_SEGMENTS, ...BUILD_SEGMENTS]);
 const DOCS_CONTEXT_ROOTS = new Set(['references', 'docs']);
 
 function isOrcaWorkspacesPair(segments: string[], index: number): boolean {
@@ -64,16 +63,28 @@ function isOrcaWorkspacesPair(segments: string[], index: number): boolean {
 }
 
 /**
- * Project scan ignore rule: any dependency or build-output segment is ignored
- * at any depth, so nested monorepo artifacts never consume file/depth caps.
+ * Project scan ignore rule.
+ *
+ * Dependency/cache and `.orca/workspaces` directories are ignored at any depth,
+ * as are build-output directories outside documentation context, so nested
+ * monorepo artifacts never consume file/depth caps. Build-output names inside a
+ * top-level `docs/` or `references/` context are legal documentation (for
+ * example `docs/build/guide.md`), symmetric with the skill bundle rule.
  */
 export function isIgnoredProjectDir(relPosixPath: string): boolean {
   const clean = toPosixPath(relPosixPath).replace(/^\/+|\/+$/g, '');
   if (!clean) return false;
   const segments = clean.split('/');
+  let inDocsContext = false;
   for (let i = 0; i < segments.length; i++) {
-    if (PROJECT_SEGMENTS.has(segments[i])) return true;
+    const segment = segments[i];
     if (isOrcaWorkspacesPair(segments, i)) return true;
+    if (DEPENDENCY_SEGMENTS.has(segment)) return true;
+    if (!inDocsContext && i === 0 && DOCS_CONTEXT_ROOTS.has(segment)) {
+      inDocsContext = true;
+      continue;
+    }
+    if (BUILD_SEGMENTS.has(segment) && !inDocsContext) return true;
   }
   return false;
 }

@@ -2,6 +2,7 @@ import { detectInventoryLocale, getRuleI18n } from '../i18n/index.js';
 import { RULE_METADATA } from '../types/index.js';
 import type { Finding, ReportLocale, RigInventory } from '../types/index.js';
 import { scanMarkdown, shortHash } from '../utils/index.js';
+import { isIgnoredArtifactPath, isIgnoredProjectDir } from '../utils/ignore.js';
 
 const MAX_MESSAGE_LEN = 320;
 const MAX_EVIDENCE_LEN = 240;
@@ -148,13 +149,17 @@ function resolveRefTarget(
   const relNorm = stripTrailingSlash(normalizePosix(joined));
   if (relNorm === '..' || !relNorm) return { dead: false, resolved: decoded };
 
-  if (isIgnoredByPrefix(relNorm, ignoredPrefixes)) return { dead: false, resolved: relNorm };
+  if (isIgnoredByPrefix(relNorm, ignoredPrefixes) || isIgnoredProjectDir(relNorm)) {
+    return { dead: false, resolved: relNorm };
+  }
   if (existingSet.has(relNorm)) return { dead: false, resolved: relNorm };
 
   if (allowRootFallback && baseDir) {
     const rootNorm = stripTrailingSlash(normalizePosix(decoded));
     if (rootNorm && rootNorm !== '..') {
-      if (isIgnoredByPrefix(rootNorm, ignoredPrefixes)) return { dead: false, resolved: rootNorm };
+      if (isIgnoredByPrefix(rootNorm, ignoredPrefixes) || isIgnoredProjectDir(rootNorm)) {
+        return { dead: false, resolved: rootNorm };
+      }
       if (existingSet.has(rootNorm)) return { dead: false, resolved: rootNorm };
     }
   }
@@ -323,7 +328,7 @@ export function analyzeReferences(inventory: RigInventory, localeArg?: ReportLoc
       const decoded = safeDecodeUri(stripQueryAndAnchor(link.target.trim()));
       const norm = stripTrailingSlash(normalizePosix(decoded));
       if (!norm || norm === '..') continue;
-      if (isIgnoredByPrefix(norm, ignoredPrefixes)) continue;
+      if (isIgnoredByPrefix(norm, ignoredPrefixes) || isIgnoredArtifactPath(norm)) continue;
       if (!bundleSet.has(norm)) {
         // For project skills, fall back to checking projectExisting before flagging dead
         if (skill.scope === 'project' && projectExisting.has(norm)) continue;

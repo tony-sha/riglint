@@ -229,8 +229,14 @@ export function formatTerminalReport(
       lines.push(
         `  ${severityTag(f.severity, useColor, locale)} ${bold(clean(f.ruleId))}  ${clean(f.title)}`,
       );
-      if (locStr) lines.push(`       ${dim(locStr)}`);
-      if (f.aggregation) lines.push(`       ${dim(clean(f.message))}`);
+      if (f.aggregation) {
+        lines.push(`       ${dim(clean(f.message))}`);
+        for (const sample of f.aggregation.samples) {
+          lines.push(`       - ${dim(truncateDisplayPath(clean(sample)))}`);
+        }
+      } else if (locStr) {
+        lines.push(`       ${dim(locStr)}`);
+      }
       if (options?.verbose === true) {
         if (!f.aggregation) lines.push(`       ${clean(f.message)}`);
         if (f.evidence) lines.push(`       ${dim(`${labels.evidencePrefix} ${clean(f.evidence)}`)}`);

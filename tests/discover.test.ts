@@ -496,4 +496,24 @@ describe('scanRig multi-agent discovery', () => {
     expect(inv.existingRelPaths.some((p) => p.startsWith('node_modules'))).toBe(false);
     expect(inv.existingRelPaths.some((p) => p.startsWith('dist'))).toBe(false);
   }, 20000);
+
+  it('retains project docs/references build directories while ignoring nested artifacts', () => {
+    const fakeHome = makeTempDir('riglint-home-docs-context-');
+    const proj = makeTempDir('riglint-docs-context-');
+    writeFile(proj, 'CLAUDE.md', '# Project\n');
+    writeFile(proj, 'docs/build/guide.md', '# Build\n');
+    writeFile(proj, 'docs/dist/guide.md', '# Dist\n');
+    writeFile(proj, 'references/build/ref.md', '# Ref\n');
+    writeFile(proj, 'packages/lib/build/doc.md', '# Artifact\n');
+    writeFile(proj, 'apps/api/dist/out.js', 'x');
+    writeFile(proj, 'apps/web/node_modules/pkg/index.js', 'x');
+    const inv = scanRig({ projectRoot: proj, includeGlobal: false, homeDir: fakeHome });
+    expect(inv.scanTruncated).toBe(false);
+    expect(inv.existingRelPaths).toContain('docs/build/guide.md');
+    expect(inv.existingRelPaths).toContain('docs/dist/guide.md');
+    expect(inv.existingRelPaths).toContain('references/build/ref.md');
+    expect(inv.existingRelPaths).not.toContain('packages/lib/build/doc.md');
+    expect(inv.existingRelPaths).not.toContain('apps/api/dist/out.js');
+    expect(inv.existingRelPaths.some((p) => p.includes('node_modules'))).toBe(false);
+  });
 });

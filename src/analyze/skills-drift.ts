@@ -236,14 +236,16 @@ export function analyzeSkillsAndDrift(inventory: RigInventory, localeArg?: Repor
           pillar: meta.pillar,
           severity: 'info',
           title: i18n.title,
+          // Full path lives in locations only; message/evidence stay short so
+          // long paths are never clipped mid-segment in structured reports.
           message: clip(
             isZh
-              ? `技能 "${label}" 中的附属文件 "${relPath}" 未在 SKILL.md 中引用。`
-              : `Bundled file "${relPath}" inside skill "${label}" is not referenced in SKILL.md.`,
+              ? `技能 "${label}" 有 1 个未在 SKILL.md 中引用的附属文件。`
+              : `Skill "${label}" has 1 unreferenced bundled file not referenced in SKILL.md.`,
             MAX_MESSAGE_LEN,
           ),
           locations: [{ path: locationPath(relPath) }],
-          evidence: clip(`unreferenced: ${relPath}`, MAX_EVIDENCE_LEN),
+          evidence: 'unreferenced (1)',
           suggestion: i18n.remediationSummary,
           estimatedStartupTokensSaved: 0,
           estimatedOnDemandTokensSaved: 0,
