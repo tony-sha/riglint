@@ -1,0 +1,4 @@
+{"type":"item.started","item":{"type":"mcp_tool_call","id":"pre-1","server":"alpha"}}
+{"type":"item.completed","item":{"type":"mcp_tool_call","id":"pre-1","server":"alpha","status":"completed","duration_ms":10,"arguments":"SECRET_ARG","result":"SECRET_RESULT"}}
+{"type":"item.started","item":{"item_type":"mcp_tool_call","id":"pre-2","server":"beta"}}
+{"type":"item.completed","item":{"item_type":"mcp_tool_call","id":"pre-2","server":"beta","status":"failed","error":"ERROR_TEXT_SECRET","duration_ms":20}}

@@ -1,0 +1,12 @@
+
+{"type":"thread.started","thread_id":"thread-invalid-lines"}
+   
+not-json SECRET_GARBAGE
+{"type":"item.started","item":{"type":"mcp_tool_call","id":"ok-1","server":"alpha"}}
+["array","SECRET_ARRAY"]
+{"type":"item.completed","item":{"type":"mcp_tool_call","id":"ok-1","server":"alpha","status":"completed","duration_ms":15}}
+"string-value"
+42
+{"type":"unknown.top.type","payload":"UNKNOWN_SECRET"}
+{"type":"item.completed","item":{"type":"agent_message","text":"IGNORED_SECRET"}}
+{"type":"item.completed","item":{"type":"other","item_type":"mcp_tool_call","id":"ignored-1","server":"alpha"}}
