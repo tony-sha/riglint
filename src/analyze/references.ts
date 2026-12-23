@@ -119,6 +119,18 @@ function buildExistingPathSet(paths: readonly string[]): Set<string> {
 }
 
 /**
+ * A token whose basename is nothing but a known extension (e.g. ".js",
+ * ".ts", ".json") has an empty stem and is an extension mention, not a path.
+ * Ruling B (2026-12-24): such tokens are ignored outright.
+ */
+function isExtensionOnlyToken(rawTarget: string): boolean {
+  const trimmed = rawTarget.trim();
+  const slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  const base = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+  return /^\.[A-Za-z0-9]+$/.test(base) && PATH_EXT_RE.test(base);
+}
+
+/**
  * Markdown link targets are only treated as project paths when they have
  * path shape: a slash, a known file extension, or a ./ / ../ prefix.
  * Bare tokens such as the placeholder literal "URL" are not paths.
@@ -128,6 +140,7 @@ function looksLikeMarkdownPathTarget(rawTarget: string): boolean {
   if (!trimmed || trimmed.length > 160) return false;
   if (/\s/.test(trimmed)) return false;
   const decoded = safeDecodeUri(stripQueryAndAnchor(trimmed));
+  if (isExtensionOnlyToken(decoded)) return false;
   if (decoded.startsWith('./') || decoded.startsWith('../')) return true;
   if (decoded.includes('/')) return true;
   if (PATH_EXT_RE.test(stripTrailingSlash(decoded))) return true;
@@ -138,7 +151,7 @@ function looksLikeMarkdownPathTarget(rawTarget: string): boolean {
  * Bare inline code is only treated as a relative path when it is explicitly
  * dot-prefixed (./ or ../) or carries a known file extension. Generic
  * directory names without a ./ prefix (`tests/`, `__tests__/`) are not
- * treated as repository-root paths.
+ * treated as repository-root paths. Extension-only tokens (`.js`) are ignored.
  */
 function looksLikeInlinePathToken(token: string): boolean {
   const trimmed = token.trim();
@@ -147,9 +160,21 @@ function looksLikeInlinePathToken(token: string): boolean {
   if (CMD_PREFIX_RE.test(trimmed)) return false;
   if (/[=:|"'()`]/.test(trimmed)) return false;
   if (isPlaceholderOrNonPath(trimmed)) return false;
+  if (isExtensionOnlyToken(trimmed)) return false;
   if (trimmed.startsWith('./') || trimmed.startsWith('../')) return true;
   if (PATH_EXT_RE.test(stripTrailingSlash(trimmed))) return true;
   return false;
+}
+
+/**
+ * A bare basename token has no directory component and no ./ / ../ prefix.
+ * Ruling B allows a complete-index basename hit to clear such tokens.
+ */
+function isBareBasenameToken(rawTarget: string): boolean {
+  const trimmed = stripTrailingSlash(rawTarget.trim());
+  if (!trimmed) return false;
+  if (trimmed.startsWith('./') || trimmed.startsWith('../')) return false;
+  return !trimmed.includes('/');
 }
 
 function posixDirname(p: string): string {
@@ -239,6 +264,16 @@ export function analyzeReferences(inventory: RigInventory, localeArg?: ReportLoc
   const seenScripts = new Set<string>();
 
   const projectExisting = buildExistingPathSet(inventory.existingRelPaths);
+  // Basename index for ruling-B bare-basename fallback. It is only consulted
+  // for bare extension tokens in the non-truncated inline loop (the inline
+  // loop itself is skipped entirely when scanTruncated is true).
+  const projectBasenames = new Set<string>();
+  for (const rawPath of inventory.existingRelPaths) {
+    const norm = stripTrailingSlash(normalizePosix(rawPath));
+    if (!norm) continue;
+    const slashIdx = norm.lastIndexOf('/');
+    projectBasenames.add(slashIdx >= 0 ? norm.slice(slashIdx + 1) : norm);
+  }
   const ignoredPrefixes = inventory.ignoredDirPrefixes;
   const rootScriptSet = new Set(inventory.packageScripts);
   const pkgScopeByDir = new Map<string, Set<string>>();
@@ -353,6 +388,16 @@ export function analyzeReferences(inventory: RigInventory, localeArg?: ReportLoc
         if (!looksLikeInlinePathToken(inline.code)) continue;
         const check = resolveRefTarget(inline.code, file.relDir, projectExisting, ignoredPrefixes, true);
         if (check.dead) {
+          // Ruling B: a bare extension-bearing basename that exists anywhere in
+          // the complete project index is a context-relative/prose mention
+          // (e.g. a root AGENTS.md naming `pyproject.toml` that lives in a
+          // server subpackage), not a dead root path. Slash-bearing targets
+          // keep exact file-dir + root resolution and never use this fallback.
+          const decodedToken = safeDecodeUri(stripQueryAndAnchor(inline.code.trim()));
+          if (isBareBasenameToken(decodedToken)) {
+            const bareNorm = stripTrailingSlash(normalizePosix(decodedToken));
+            if (projectBasenames.has(bareNorm)) continue;
+          }
           recordDeadRef(file.path, inline.line, inline.code, check.resolved);
         }
       }

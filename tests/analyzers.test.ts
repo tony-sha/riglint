@@ -283,6 +283,54 @@ describe('References analyzer (RL-REF-01..02)', () => {
     expect(refs[0].evidence).toBe('.github/dependabot.yml -> .github/dependabot.yml');
   });
 
+  it('ruling B: bare basename hit anywhere in a complete index clears prose mentions', () => {
+    // Adjudication B (2026-12-24): a bare extension-bearing token with no
+    // slash / ./ / ../ prefix is cleared when the same basename exists at
+    // any depth of the complete project index (monorepo prose mention).
+    const inv = baseInventory({
+      scanTruncated: false,
+      existingRelPaths: ['package.json', 'src/pkg/pyproject.toml', 'src/index.ts'],
+      instructions: [
+        makeInst(
+          'AGENTS.md',
+          [
+            'Every server ships a `pyproject.toml` at its package root.',
+            'The `MISSING.md` guide was never added.',
+            'ESM imports keep the `.js` extension in source.',
+            'Follow `./missing.md` for onboarding.',
+            'See also `docs/missing.md` for details.',
+            'The workflow file [dependabot](.github/dependabot.yml) was removed.',
+          ].join('\n'),
+        ),
+      ],
+    });
+    const refs = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-01');
+    // Link loop runs first, then inline tokens in source order.
+    expect(refs.map((r) => r.evidence)).toEqual([
+      '.github/dependabot.yml -> .github/dependabot.yml',
+      'MISSING.md -> MISSING.md',
+      './missing.md -> missing.md',
+      'docs/missing.md -> docs/missing.md',
+    ]);
+  });
+
+  it('ruling B: bare basename fallback never runs under truncation', () => {
+    // When scanTruncated is true the whole inline project-index check is
+    // skipped, so neither the basename fallback nor bare missing tokens fire.
+    const inv = baseInventory({
+      scanTruncated: true,
+      existingRelPaths: ['src/pkg/pyproject.toml'],
+      instructions: [
+        makeInst(
+          'AGENTS.md',
+          'Mentions `pyproject.toml`, `MISSING.md`, `.js`, and `./missing.md`.',
+        ),
+      ],
+    });
+    const refs = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-01');
+    expect(refs).toHaveLength(0);
+  });
+
   it('flags missing npm/pnpm/yarn run scripts while skipping comments, built-ins, monorepo flags, and placeholders', () => {
     const inv = baseInventory({
       hasPackageJson: true,
