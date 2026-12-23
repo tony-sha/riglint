@@ -1,5 +1,7 @@
 // Deterministic single linear-pass BPE-calibrated token estimator (zero backtracking regexes)
 
+export const TOKEN_ESTIMATOR_VERSION = 'heuristic-v1';
+
 function isCjkCodePoint(cp: number): boolean {
   return (
     (cp >= 0x4e00 && cp <= 0x9fff) ||   // CJK Unified Ideographs
