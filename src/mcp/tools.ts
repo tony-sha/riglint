@@ -479,6 +479,15 @@ function compactTraceEnvelope(
     baseline: fallbackBaseline,
     runtime: fallbackRuntime,
   };
+  for (const key of [
+    'incompleteScan',
+    'scoreLowerBound',
+    'scoreIncomplete',
+    'uniqueSkillsLowerBound',
+    'uniqueSkillsIncomplete',
+  ]) {
+    if (payload[key] !== undefined) fallback[key] = payload[key];
+  }
   return JSON.stringify(fallback);
 }
 

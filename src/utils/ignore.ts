@@ -8,6 +8,28 @@ export function toPosixPath(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
+// Dependency/cache directories are never meaningful project inputs or skill
+// documentation, so they are ignored at any depth in every scan mode.
+export const IGNORED_DEPENDENCY_DIRS: readonly string[] = [
+  'node_modules',
+  '.git',
+  'vendor',
+  '.venv',
+  '__pycache__',
+];
+
+// Build-output directories are ignored by default, but skill bundles may
+// legitimately keep documentation under names like `references/build/`.
+export const IGNORED_BUILD_DIRS: readonly string[] = [
+  'dist',
+  'dist-server',
+  'build',
+  '.next',
+  '.nuxt',
+  'coverage',
+  'target',
+];
+
 export const IGNORED_PROJECT_DIRS: readonly string[] = [
   'node_modules',
   '.git',
@@ -28,40 +50,61 @@ export const IGNORED_DIR_PREFIXES: readonly string[] = IGNORED_PROJECT_DIRS.map(
   compareCodeUnit,
 );
 
-const IGNORED_DIR_SEGMENTS = new Set(
-  IGNORED_PROJECT_DIRS.filter((dir) => !dir.includes('/')),
-);
+const DEPENDENCY_SEGMENTS = new Set(IGNORED_DEPENDENCY_DIRS);
+const BUILD_SEGMENTS = new Set(IGNORED_BUILD_DIRS);
+const PROJECT_SEGMENTS = new Set([...DEPENDENCY_SEGMENTS, ...BUILD_SEGMENTS]);
+const DOCS_CONTEXT_ROOTS = new Set(['references', 'docs']);
 
+function isOrcaWorkspacesPair(segments: string[], index: number): boolean {
+  return (
+    segments[index] === '.orca' &&
+    index + 1 < segments.length &&
+    segments[index + 1] === 'workspaces'
+  );
+}
+
+/**
+ * Project scan ignore rule: any dependency or build-output segment is ignored
+ * at any depth, so nested monorepo artifacts never consume file/depth caps.
+ */
 export function isIgnoredProjectDir(relPosixPath: string): boolean {
   const clean = toPosixPath(relPosixPath).replace(/^\/+|\/+$/g, '');
   if (!clean) return false;
-  for (let i = 0; i < IGNORED_PROJECT_DIRS.length; i++) {
-    const dir = IGNORED_PROJECT_DIRS[i];
-    if (clean === dir || clean.startsWith(`${dir}/`)) {
-      return true;
-    }
+  const segments = clean.split('/');
+  for (let i = 0; i < segments.length; i++) {
+    if (PROJECT_SEGMENTS.has(segments[i])) return true;
+    if (isOrcaWorkspacesPair(segments, i)) return true;
   }
   return false;
 }
 
 /**
- * Returns true when any path segment belongs to an ignored dependency/build
- * directory, or when the path contains the `.orca/workspaces` pair.
- * Matching is segment-aware so ordinary names like `targeted.md` are kept.
+ * Skill bundle artifact ignore rule.
+ *
+ * Dependency/cache directories are ignored at any depth. Build-output
+ * directories are ignored unless they appear inside a documentation context
+ * rooted at `references/` or `docs/` (for example `references/build/guide.md`
+ * is a legal documentation file, while `scripts/build/out.js` is an artifact).
  */
 export function isIgnoredArtifactPath(relPath: string): boolean {
   const clean = toPosixPath(relPath).replace(/^\/+|\/+$/g, '');
   if (!clean) return false;
   const segments = clean.split('/');
+  let inDocsContext = false;
   for (let i = 0; i < segments.length; i++) {
-    if (IGNORED_DIR_SEGMENTS.has(segments[i])) return true;
-    if (
-      segments[i] === '.orca' &&
-      i + 1 < segments.length &&
-      segments[i + 1] === 'workspaces'
-    ) {
-      return true;
+    const segment = segments[i];
+    if (isOrcaWorkspacesPair(segments, i)) return true;
+    if (DEPENDENCY_SEGMENTS.has(segment)) return true;
+    if (!inDocsContext && i === 0 && DOCS_CONTEXT_ROOTS.has(segment)) {
+      inDocsContext = true;
+      continue;
     }
+    if (!inDocsContext && DOCS_CONTEXT_ROOTS.has(segment) && i > 0) {
+      // Nested docs contexts under a non-docs root (for example
+      // `scripts/docs/build/`) are not legal skill documentation.
+      continue;
+    }
+    if (BUILD_SEGMENTS.has(segment) && !inDocsContext) return true;
   }
   return false;
 }

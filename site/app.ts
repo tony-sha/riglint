@@ -5,7 +5,6 @@ import {
   auditInventory,
   computeBaselineFingerprint,
   estimateTokens,
-  getPresetInventory,
   parseTraceText,
   parseFrontmatter,
   redactTraceReport,
@@ -19,20 +18,24 @@ import {
   type InstructionFile,
   type LocaleOption,
   type McpServerRecord,
-  type PresetName,
   type RigInventory,
   type RigLintReport,
   type RigLintTraceReport,
   type SkillRecord,
 } from './riglint.bundle.js';
 import { buildTraceSample, type TracePresetName } from './trace-samples.js';
+import {
+  getPlaygroundPresetInventory,
+  type PlaygroundPreset,
+} from './playground-presets.js';
+import { formatPlaygroundMetrics } from './playground-state.js';
 
 type TabKey = 'CLAUDE.md' | 'AGENTS.md' | 'SKILL.md' | '.mcp.json';
 type PlaygroundMode = 'static' | 'trace';
 
 interface PlaygroundState {
   mode: PlaygroundMode;
-  preset: PresetName;
+  preset: PlaygroundPreset;
   tracePreset: TracePresetName;
   activeTab: TabKey;
   theme: 'light' | 'dark';
@@ -306,8 +309,8 @@ function applyVirtualFilesToInventory(state: PlaygroundState): {
 }
 
 function initPlayground(): void {
-  const initialPreset: PresetName = 'bloated-monorepo';
-  const baseInventory = getPresetInventory(initialPreset);
+  const initialPreset: PlaygroundPreset = 'bloated-monorepo';
+  const baseInventory = getPlaygroundPresetInventory(initialPreset);
   const loaded = loadPresetFiles(baseInventory);
 
   const state: PlaygroundState = {
@@ -516,27 +519,19 @@ function initPlayground(): void {
       0,
     );
 
-    const scanIncomplete = report.scanMeta.scanTruncated === true;
-    const lowerBoundLabel =
-      reportLocale === 'zh-CN' ? '不完整扫描 · 下界' : 'incomplete scan · lower bound';
-    metricScore.textContent = scanIncomplete
-      ? `${report.score.total}/100 (${lowerBoundLabel})`
-      : `${report.score.total}/100`;
-    metricGrade.textContent = scanIncomplete
-      ? `${report.score.grade} · ${reportLocale === 'zh-CN' ? '不完整' : 'INCOMPLETE'}`
-      : report.score.grade;
+    const metricCopy = formatPlaygroundMetrics(report, reportLocale);
+    metricScore.textContent = metricCopy.score;
+    metricScore.dataset.incomplete = metricCopy.scanIncomplete ? 'true' : 'false';
+    metricGrade.textContent = metricCopy.grade;
     metricGrade.dataset.grade = report.score.grade;
+    metricGrade.dataset.incomplete = metricCopy.scanIncomplete ? 'true' : 'false';
     metricIssues.textContent = `${report.summary.errors} errors · ${report.summary.warnings} warnings · ${report.summary.infos} info`;
     metricStartup.textContent = `${formatInt(report.contextTax.totalEstimatedStartupTokens)} tok`;
     metricSplit.textContent = `${formatInt(report.contextTax.measuredStartupTokens)} measured + ${formatInt(report.contextTax.estimatedMcpTokens)} est. MCP`;
     metricReclaim.textContent = `${formatInt(reclaimable)} tok`;
     metricPct.textContent = `${report.contextTax.pctOf200k}% of 200k · ${report.contextTax.pctOf128k}% of 128k`;
     metricCollisions.textContent = `${report.collisions.length} pair${report.collisions.length === 1 ? '' : 's'}`;
-    metricSkills.textContent = scanIncomplete
-      ? reportLocale === 'zh-CN'
-        ? `${report.summary.uniqueSkills} 个独立技能（下界）/ ${report.summary.skills} 个总技能`
-        : `${report.summary.uniqueSkills} unique (lower bound) / ${report.summary.skills} total skills`
-      : `${report.summary.uniqueSkills} unique / ${report.summary.skills} total skills`;
+    metricSkills.textContent = metricCopy.skills;
 
     renderDietPlan(report);
     staticIframe.srcdoc = html;
@@ -629,9 +624,9 @@ function initPlayground(): void {
     }, 150);
   }
 
-  function switchPreset(preset: PresetName): void {
+  function switchPreset(preset: PlaygroundPreset): void {
     state.preset = preset;
-    state.baseInventory = getPresetInventory(preset);
+    state.baseInventory = getPlaygroundPresetInventory(preset);
     const next = loadPresetFiles(state.baseInventory);
     state.files = next.files;
     state.editableSkillIndex = next.editableSkillIndex;
@@ -715,7 +710,7 @@ function initPlayground(): void {
 
   document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const preset = btn.dataset.preset as PresetName | undefined;
+      const preset = btn.dataset.preset as PlaygroundPreset | undefined;
       if (preset) switchPreset(preset);
     });
   });

@@ -51,6 +51,7 @@ interface SarifFindingLike {
   suggestion: string;
   estimatedStartupTokensSaved: number;
   estimatedOnDemandTokensSaved: number;
+  aggregation?: Finding['aggregation'];
 }
 
 function sortStaticFindings(findings: Finding[]): Finding[] {
@@ -103,6 +104,13 @@ function mapResult(f: SarifFindingLike, ruleIndex: number) {
   };
   if (f.evidence !== undefined && f.evidence.length > 0) {
     properties.evidence = stripControlChars(f.evidence);
+  }
+  if (f.aggregation !== undefined) {
+    properties.aggregation = {
+      total: f.aggregation.total,
+      samples: f.aggregation.samples.map(stripControlChars),
+      omitted: f.aggregation.omitted,
+    };
   }
 
   return {

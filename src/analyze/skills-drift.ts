@@ -226,6 +226,8 @@ export function analyzeSkillsAndDrift(inventory: RigInventory, localeArg?: Repor
       unreferenced.sort(cmpStr);
       const meta = RULE_METADATA['RL-SKL-03'];
       const i18n = getRuleI18n('RL-SKL-03', locale);
+      const locationPath = (relPath: string): string =>
+        skill.skillDirPath ? `${skill.skillDirPath}/${relPath}` : relPath;
       if (unreferenced.length === 1) {
         const relPath = unreferenced[0];
         findings.push({
@@ -240,7 +242,7 @@ export function analyzeSkillsAndDrift(inventory: RigInventory, localeArg?: Repor
               : `Bundled file "${relPath}" inside skill "${label}" is not referenced in SKILL.md.`,
             MAX_MESSAGE_LEN,
           ),
-          locations: [{ path: `${skill.skillDirPath}/${relPath}` }],
+          locations: [{ path: locationPath(relPath) }],
           evidence: clip(`unreferenced: ${relPath}`, MAX_EVIDENCE_LEN),
           suggestion: i18n.remediationSummary,
           estimatedStartupTokensSaved: 0,
@@ -248,28 +250,28 @@ export function analyzeSkillsAndDrift(inventory: RigInventory, localeArg?: Repor
         });
       } else {
         const total = unreferenced.length;
-        const samples = unreferenced.slice(0, MAX_AGGREGATE_SAMPLES);
+        const sampleRelPaths = unreferenced.slice(0, MAX_AGGREGATE_SAMPLES);
+        // Structured samples and locations share the same full paths; display
+        // layers truncate them by width without mutating report data.
+        const samples = sampleRelPaths.map(locationPath);
         const omitted = total - samples.length;
-        const sampleText = samples.join(isZh ? '、' : ', ');
+        // Keep representative paths in structured fields only; message and
+        // evidence carry counts so long paths are never cut mid-segment.
+        const message = isZh
+          ? `技能 "${label}" 有 ${total} 个未在 SKILL.md 中引用的附属文件（列出 ${samples.length} 个代表路径${omitted > 0 ? `，另有 ${omitted} 个未展示` : ''}）。`
+          : `Skill "${label}" has ${total} unreferenced bundled files (${samples.length} representative paths listed${omitted > 0 ? `, +${omitted} more` : ''}).`;
+        const evidence = `unreferenced (${total})${omitted > 0 ? `; +${omitted} more` : ''}`;
         findings.push({
           id: shortHash(
-            `RL-SKL-03:${skill.path}:aggregated:${total}:${samples.join('|')}`,
+            `RL-SKL-03:${skill.path}:aggregated:${total}:${sampleRelPaths.join('|')}`,
           ),
           ruleId: 'RL-SKL-03',
           pillar: meta.pillar,
           severity: 'info',
           title: i18n.title,
-          message: clip(
-            isZh
-              ? `技能 "${label}" 有 ${total} 个未在 SKILL.md 中引用的附属文件（例如 ${sampleText}${omitted > 0 ? `，另有 ${omitted} 个` : ''}）。`
-              : `Skill "${label}" has ${total} unreferenced bundled files (e.g. ${sampleText}${omitted > 0 ? `, +${omitted} more` : ''}).`,
-            MAX_MESSAGE_LEN,
-          ),
-          locations: samples.map((relPath) => ({ path: `${skill.skillDirPath}/${relPath}` })),
-          evidence: clip(
-            `unreferenced (${total}): ${sampleText}${omitted > 0 ? `; +${omitted} more` : ''}`,
-            MAX_EVIDENCE_LEN,
-          ),
+          message: clip(message, MAX_MESSAGE_LEN),
+          locations: samples.map((path) => ({ path })),
+          evidence: clip(evidence, MAX_EVIDENCE_LEN),
           suggestion: i18n.remediationSummary,
           estimatedStartupTokensSaved: 0,
           estimatedOnDemandTokensSaved: 0,

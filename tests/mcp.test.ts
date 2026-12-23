@@ -80,9 +80,29 @@ describe('MCP compaction & security guards', () => {
       ruleId: 'RL-TAX-03',
       message: 'x'.repeat(280),
       suggestion: 'Trim duplicate instructions from always-loaded files.',
+      ...(i === 0
+        ? {
+            aggregation: {
+              total: 8,
+              samples: ['references/a.md', 'references/b.md'],
+              omitted: 6,
+            },
+          }
+        : {}),
     }));
     const raw = {
-      score: { total: 40, grade: 'D' },
+      score: { total: 40, grade: 'D', lowerBound: true, incomplete: true },
+      summary: {
+        uniqueSkills: 2,
+        uniqueSkillsLowerBound: true,
+        uniqueSkillsIncomplete: true,
+      },
+      scanMeta: { scanTruncated: true },
+      incompleteScan: true,
+      scoreLowerBound: true,
+      scoreIncomplete: true,
+      uniqueSkillsLowerBound: true,
+      uniqueSkillsIncomplete: true,
       findings: hugeFindings,
       collisions: [],
       driftMatrix: [],
@@ -92,11 +112,88 @@ describe('MCP compaction & security guards', () => {
     const parsed = JSON.parse(compacted) as {
       truncated: boolean;
       totalFindings: number;
-      findings: unknown[];
+      findings: Array<{ aggregation?: unknown }>;
+      score: { lowerBound?: boolean; incomplete?: boolean };
+      summary: { uniqueSkillsLowerBound?: boolean; uniqueSkillsIncomplete?: boolean };
+      scanMeta: { scanTruncated: boolean };
+      incompleteScan?: boolean;
+      scoreLowerBound?: boolean;
+      scoreIncomplete?: boolean;
+      uniqueSkillsLowerBound?: boolean;
+      uniqueSkillsIncomplete?: boolean;
     };
     expect(parsed.truncated).toBe(true);
     expect(parsed.totalFindings).toBe(120);
     expect(parsed.findings.length).toBeLessThan(120);
+    expect(parsed.incompleteScan).toBe(true);
+    expect(parsed.scoreLowerBound).toBe(true);
+    expect(parsed.scoreIncomplete).toBe(true);
+    expect(parsed.uniqueSkillsLowerBound).toBe(true);
+    expect(parsed.uniqueSkillsIncomplete).toBe(true);
+    expect(parsed.score.lowerBound).toBe(true);
+    expect(parsed.score.incomplete).toBe(true);
+    expect(parsed.summary.uniqueSkillsLowerBound).toBe(true);
+    expect(parsed.summary.uniqueSkillsIncomplete).toBe(true);
+    expect(parsed.scanMeta.scanTruncated).toBe(true);
+    expect(parsed.findings[0].aggregation).toEqual({
+      total: 8,
+      samples: ['references/a.md', 'references/b.md'],
+      omitted: 6,
+    });
+  });
+
+  it('preserves five flags and nested baseline flags in the final 18 KiB fallback', () => {
+    const raw = {
+      score: { total: 40, grade: 'D', lowerBound: true, incomplete: true },
+      summary: {
+        uniqueSkills: 2,
+        uniqueSkillsLowerBound: true,
+        uniqueSkillsIncomplete: true,
+      },
+      scanMeta: { scanTruncated: true },
+      incompleteScan: true,
+      scoreLowerBound: true,
+      scoreIncomplete: true,
+      uniqueSkillsLowerBound: true,
+      uniqueSkillsIncomplete: true,
+      findings: Array.from({ length: 20 }, (_, i) => ({
+        id: `id-${i}`,
+        message: 'x'.repeat(280),
+      })),
+      collisions: [],
+      driftMatrix: [],
+      unpreservedOversize: 'z'.repeat(20000),
+    };
+    const compacted = compactToolPayload(raw, MAX_TOOL_RESPONSE_BYTES);
+    expect(Buffer.byteLength(compacted, 'utf8')).toBeLessThanOrEqual(MAX_TOOL_RESPONSE_BYTES);
+    const parsed = JSON.parse(compacted) as {
+      truncated: boolean;
+      note?: string;
+      findings?: unknown;
+      unpreservedOversize?: unknown;
+      score: { lowerBound?: boolean; incomplete?: boolean };
+      summary: { uniqueSkillsLowerBound?: boolean; uniqueSkillsIncomplete?: boolean };
+      scanMeta: { scanTruncated: boolean };
+      incompleteScan?: boolean;
+      scoreLowerBound?: boolean;
+      scoreIncomplete?: boolean;
+      uniqueSkillsLowerBound?: boolean;
+      uniqueSkillsIncomplete?: boolean;
+    };
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.note).toContain('18 KiB');
+    expect(parsed.findings).toBeUndefined();
+    expect(parsed.unpreservedOversize).toBeUndefined();
+    expect(parsed.incompleteScan).toBe(true);
+    expect(parsed.scoreLowerBound).toBe(true);
+    expect(parsed.scoreIncomplete).toBe(true);
+    expect(parsed.uniqueSkillsLowerBound).toBe(true);
+    expect(parsed.uniqueSkillsIncomplete).toBe(true);
+    expect(parsed.score.lowerBound).toBe(true);
+    expect(parsed.score.incomplete).toBe(true);
+    expect(parsed.summary.uniqueSkillsLowerBound).toBe(true);
+    expect(parsed.summary.uniqueSkillsIncomplete).toBe(true);
+    expect(parsed.scanMeta.scanTruncated).toBe(true);
   });
 
   it('rejects sensitive root directories (/, ~/.ssh, ~/.aws)', () => {

@@ -8,7 +8,7 @@ import type {
   RigLintReport,
   Severity,
 } from '../types/index.js';
-import { redactReport, stripControlChars } from '../utils/index.js';
+import { redactReport, stripControlChars, truncateDisplayPath } from '../utils/index.js';
 
 const SEVERITY_ORDER: Readonly<Record<Severity, number>> = Object.freeze({
   error: 0,
@@ -225,13 +225,17 @@ export function formatMarkdownReport(
     lines.push(`| :--- | :--- | :--- | :--- | :--- |`);
     for (const f of visible) {
       const loc = f.aggregation
-        ? labels.aggregateLocation(f.aggregation.total, f.aggregation.samples, f.aggregation.omitted)
+        ? labels.aggregateLocation(
+            f.aggregation.total,
+            f.aggregation.samples.map((sample) => truncateDisplayPath(sample)),
+            f.aggregation.omitted,
+          )
         : f.locations[0]
-          ? `${f.locations[0].path}${f.locations[0].line !== undefined ? `:${f.locations[0].line}` : ''}`
+          ? `${truncateDisplayPath(f.locations[0].path)}${f.locations[0].line !== undefined ? `:${f.locations[0].line}` : ''}`
           : '—';
       const sevDisplay = locale === 'zh-CN' ? getSeverityLabel(f.severity, locale) : f.severity.toUpperCase();
       lines.push(
-        `| ${escMdText(sevDisplay)} | ${escMdCode(f.ruleId)} | ${escMdCell(f.title)} | ${loc === '—' ? '—' : f.aggregation ? escMdText(loc) : escMdCode(loc)} | ${escMdCell(f.suggestion)} |`,
+        `| ${escMdText(sevDisplay)} | ${escMdCode(f.ruleId)} | ${escMdCell(f.title)} | ${loc === '—' ? '—' : f.aggregation ? escMdCell(loc) : escMdCode(loc)} | ${escMdCell(f.suggestion)} |`,
       );
     }
     if (sorted.length > visible.length) {

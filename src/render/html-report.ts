@@ -25,6 +25,7 @@ import {
   redactReport,
   sha256Base64,
   stripControlChars,
+  truncateDisplayPath,
 } from '../utils/index.js';
 import {
   renderCollisionsSvg,
@@ -418,8 +419,9 @@ function renderFindingsSection(report: RigLintReport, locale: ReportLocale): str
           f.message,
           f.evidence ?? '',
           f.suggestion,
-          ...f.locations.map((l) => l.path),
-          ...(f.aggregation?.samples ?? []),
+          ...(f.aggregation
+            ? f.aggregation.samples.map((sample) => truncateDisplayPath(sample))
+            : f.locations.map((l) => truncateDisplayPath(l.path))),
         ].join(' '),
       );
       const locHtml = f.aggregation
@@ -432,7 +434,7 @@ function renderFindingsSection(report: RigLintReport, locale: ReportLocale): str
                     ? `:${loc.line}-${loc.endLine}`
                     : `:${loc.line}`
                   : '';
-              return `<code class="rl-path-chip">${cleanHtml(`${loc.path}${lineSuffix}`)}</code>`;
+              return `<code class="rl-path-chip">${cleanHtml(`${truncateDisplayPath(loc.path)}${lineSuffix}`)}</code>`;
             })
             .join('');
       const aggregateHtml = f.aggregation
@@ -441,7 +443,7 @@ function renderFindingsSection(report: RigLintReport, locale: ReportLocale): str
             `  <summary>${cleanHtml(labels.aggregateDetailsSummary(f.aggregation.total, f.aggregation.samples.length))}</summary>`,
             `  <ul class="rl-aggregate-list">`,
             ...f.aggregation.samples.map(
-              (sample) => `    <li><code class="rl-path-chip">${cleanHtml(sample)}</code></li>`,
+              (sample) => `    <li><code class="rl-path-chip">${cleanHtml(truncateDisplayPath(sample))}</code></li>`,
             ),
             `  </ul>`,
             f.aggregation.omitted > 0

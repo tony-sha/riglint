@@ -12,6 +12,7 @@ import {
 import { createRiglintMcpRuntime } from '../src/mcp/index.js';
 import { renderHtmlReport } from '../src/render/index.js';
 import type { LocaleOption, RigInventory } from '../src/types/index.js';
+import { truncateDisplayPath } from '../src/utils/index.js';
 
 const tempDirs: string[] = [];
 
@@ -62,24 +63,33 @@ describe('RL-SKL-03 report aggregation and artifact ignores', () => {
     const bundlePaths = inv.skills[0].bundleFiles.map((f) => f.relPath);
     expect(bundlePaths).toContain('references/ordinary/unused-00.md');
     expect(bundlePaths).toContain('references/targeted.md');
+    expect(bundlePaths).toContain('references/build/asset.js');
+    expect(bundlePaths).toContain('references/dist/bundle.js');
     expect(bundlePaths.some((p) => p.includes('node_modules'))).toBe(false);
-    expect(bundlePaths.some((p) => p.includes('/build/'))).toBe(false);
-    expect(bundlePaths.some((p) => p.includes('/dist/'))).toBe(false);
+    expect(bundlePaths.some((p) => p.startsWith('scripts/build/'))).toBe(false);
 
     const report = auditInventory(inv, { lang: 'en', generatedAt: null });
     const skl03 = report.findings.filter((f) => f.ruleId === 'RL-SKL-03');
     expect(skl03).toHaveLength(1);
     const finding = skl03[0];
     expect(finding.aggregation).toBeDefined();
-    // 12 ordinary unused files + targeted.md; used.md is referenced and artifacts are ignored.
-    expect(finding.aggregation!.total).toBe(13);
+    // 12 ordinary unused files + targeted.md + legal docs under references/build
+    // and references/dist; used.md is referenced and dependency/script artifacts
+    // are ignored.
+    expect(finding.aggregation!.total).toBe(15);
+    expect(finding.aggregation!.samples).toEqual([
+      'references/build/asset.js',
+      'references/dist/bundle.js',
+      'references/ordinary/unused-00.md',
+      'references/ordinary/unused-01.md',
+      'references/ordinary/unused-02.md',
+    ]);
     expect(finding.aggregation!.samples).toHaveLength(5);
-    expect(finding.aggregation!.omitted).toBe(8);
-    expect(finding.aggregation!.samples.every((s) => s.startsWith('references/ordinary/'))).toBe(true);
-    expect(finding.locations).toHaveLength(5);
-    expect(finding.message).toContain('13 unreferenced bundled files');
-    expect(finding.message).toContain('+8 more');
-    expect(finding.evidence).toContain('unreferenced (13)');
+    expect(finding.aggregation!.omitted).toBe(10);
+    expect(finding.locations.map((loc) => loc.path)).toEqual(finding.aggregation!.samples);
+    expect(finding.message).toContain('15 unreferenced bundled files');
+    expect(finding.message).toContain('+10 more');
+    expect(finding.evidence).toContain('unreferenced (15)');
 
     // Deterministic across repeated analysis.
     const again = auditInventory(inv, { lang: 'en', generatedAt: null });
@@ -92,12 +102,13 @@ describe('RL-SKL-03 report aggregation and artifact ignores', () => {
 
     // Terminal / Markdown / HTML / SARIF consistency
     const terminal = formatTerminalReport(report, { lang: 'en', color: false, redact: false });
-    expect(terminal).toContain('13 unreferenced bundled files');
+    expect(terminal).toContain('15 unreferenced bundled files');
     expect(terminal).not.toContain('unused-05.md');
 
     const markdown = formatMarkdownReport(report, { lang: 'en', redact: false });
-    expect(markdown).toContain('13 files: references/ordinary/unused-00.md');
-    expect(markdown).toContain('(+8 more)');
+    expect(markdown).toContain(
+      '15 files: references/build/asset.js, references/dist/bundle.js, references/ordinary/unused-00.md, references/ordinary/unused-01.md, references/ordinary/unused-02.md (+10 more)',
+    );
     expect(markdown).not.toContain('unused-05.md');
 
     const sarif = JSON.parse(formatSarifReport(report, { lang: 'en', redact: false })) as {
@@ -109,8 +120,8 @@ describe('RL-SKL-03 report aggregation and artifact ignores', () => {
     const html = renderHtmlReport(report, { lang: 'en', redact: false, generatedAt: null });
     expect(html).toContain('<details class="rl-aggregate-details">');
     expect(html).not.toContain('<details class="rl-aggregate-details" open');
-    expect(html).toContain('<summary>Show 5 of 13 representative files</summary>');
-    expect(html).toContain('+8 more omitted');
+    expect(html).toContain('<summary>Show 5 of 15 representative files</summary>');
+    expect(html).toContain('+10 more omitted');
     expect(html).not.toContain('unused-05.md');
     expect((html.match(/data-finding-card="1"/g) ?? []).length).toBe(report.findings.length);
   });
@@ -125,6 +136,190 @@ describe('RL-SKL-03 report aggregation and artifact ignores', () => {
     expect(skl03).toHaveLength(1);
     expect(skl03[0].aggregation).toBeUndefined();
     expect(skl03[0].evidence).toBe('unreferenced: references/orphan.md');
+  });
+
+  it('keeps legal documentation directories inside skill references and omits no samples at 2-5 files', () => {
+    const dir = makeTempDir('riglint-signal-docs-');
+    writeFile(dir, 'SKILL.md', '---\nname: docs-boundary\ndescription: Docs in references.\n---\n\nBody.\n');
+    writeFile(dir, 'references/build/guide.md', '# Build guide\n');
+    writeFile(dir, 'references/dist/guide.md', '# Dist guide\n');
+    writeFile(dir, 'references/target/guide.md', '# Target guide\n');
+    const inv = scanSkillDir(dir, { homeDir: makeTempDir('riglint-signal-home-docs-') });
+    expect(
+      inv.skills[0].bundleFiles.map((f) => f.relPath).filter((rel) => rel.startsWith('references/')),
+    ).toEqual([
+      'references/build/guide.md',
+      'references/dist/guide.md',
+      'references/target/guide.md',
+    ]);
+    const report = auditInventory(inv, { lang: 'en', generatedAt: null });
+    const finding = report.findings.find((f) => f.ruleId === 'RL-SKL-03')!;
+    expect(finding.aggregation).toEqual({
+      total: 3,
+      samples: [
+        'references/build/guide.md',
+        'references/dist/guide.md',
+        'references/target/guide.md',
+      ],
+      omitted: 0,
+    });
+    expect(finding.locations.map((loc) => loc.path)).toEqual(finding.aggregation!.samples);
+    expect(finding.message).not.toContain('more');
+    expect(finding.evidence).toBe('unreferenced (3)');
+
+    const markdown = formatMarkdownReport(report, { lang: 'en', redact: false });
+    expect(markdown).toContain(
+      '3 files: references/build/guide.md, references/dist/guide.md, references/target/guide.md |',
+    );
+    expect(markdown).not.toContain('(+0 more)');
+
+    const html = renderHtmlReport(report, { lang: 'en', redact: false, generatedAt: null });
+    expect(html).toContain('<summary>Show 3 of 3 representative files</summary>');
+    expect(html).not.toContain('class="rl-aggregate-omitted"');
+    expect(html).not.toContain('+0 more omitted');
+  });
+
+  it('counts a lone references/build/guide.md as a direct unreferenced finding', () => {
+    const dir = makeTempDir('riglint-signal-docs-single-');
+    writeFile(dir, 'SKILL.md', '---\nname: docs-single\ndescription: Build guide.\n---\n\nBody.\n');
+    writeFile(dir, 'references/build/guide.md', '# Build guide\n');
+    const inv = scanSkillDir(dir, { homeDir: makeTempDir('riglint-signal-home-docs-single-') });
+    expect(
+      inv.skills[0].bundleFiles.map((f) => f.relPath).filter((rel) => rel.startsWith('references/')),
+    ).toEqual(['references/build/guide.md']);
+    const report = auditInventory(inv, { lang: 'en', generatedAt: null });
+    const finding = report.findings.find((f) => f.ruleId === 'RL-SKL-03')!;
+    expect(finding.aggregation).toBeUndefined();
+    expect(finding.locations).toEqual([{ path: 'references/build/guide.md' }]);
+    expect(finding.evidence).toBe('unreferenced: references/build/guide.md');
+  });
+
+  it('uses complete zh-CN aggregation copy including omitted counts', () => {
+    const dir = makeTempDir('riglint-signal-zh-');
+    writeFile(dir, 'SKILL.md', '---\nname: zh-noisy\ndescription: 中文聚合.\n---\n\n正文。\n');
+    for (let i = 0; i < 6; i++) {
+      writeFile(dir, `references/unused-${i}.md`, '# 未引用\n');
+    }
+    const inv = scanSkillDir(dir, { homeDir: makeTempDir('riglint-signal-home-zh-') });
+    const report = auditInventory(inv, { lang: 'zh-CN', generatedAt: null });
+    const finding = report.findings.find((f) => f.ruleId === 'RL-SKL-03')!;
+    expect(finding.aggregation).toEqual({
+      total: 6,
+      samples: [
+        'references/unused-0.md',
+        'references/unused-1.md',
+        'references/unused-2.md',
+        'references/unused-3.md',
+        'references/unused-4.md',
+      ],
+      omitted: 1,
+    });
+    expect(finding.message).toBe(
+      '技能 "zh-noisy" 有 6 个未在 SKILL.md 中引用的附属文件（列出 5 个代表路径，另有 1 个未展示）。',
+    );
+    expect(finding.evidence).toBe('unreferenced (6); +1 more');
+
+    const markdown = formatMarkdownReport(report, { lang: 'zh-CN', redact: false });
+    expect(markdown).toContain(
+      '6 个文件：references/unused-0.md、references/unused-1.md、references/unused-2.md、references/unused-3.md、references/unused-4.md（另有 1 个）',
+    );
+    const html = renderHtmlReport(report, { lang: 'zh-CN', redact: false, generatedAt: null });
+    expect(html).toContain('<summary>查看 6 个文件中的 5 个代表项</summary>');
+    expect(html).toContain('另有 1 个未展示');
+  });
+
+  it('orders multiple aggregated findings deterministically across skills', () => {
+    const proj = makeTempDir('riglint-signal-order-');
+    writeFile(proj, 'CLAUDE.md', '# Project\n');
+    for (const name of ['zeta', 'alpha']) {
+      writeFile(
+        proj,
+        `.claude/skills/${name}/SKILL.md`,
+        `---\nname: ${name}\ndescription: ${name} skill.\n---\n\nBody.\n`,
+      );
+      for (let i = 0; i < 6; i++) {
+        writeFile(proj, `.claude/skills/${name}/references/ref-${i}.md`, '# Unused\n');
+      }
+    }
+    const inv = scanRig({
+      projectRoot: proj,
+      includeGlobal: false,
+      homeDir: makeTempDir('riglint-signal-home-order-'),
+    });
+    const first = auditInventory(inv, { lang: 'en', generatedAt: null }).findings.filter(
+      (f) => f.ruleId === 'RL-SKL-03',
+    );
+    const second = auditInventory(inv, { lang: 'en', generatedAt: null }).findings.filter(
+      (f) => f.ruleId === 'RL-SKL-03',
+    );
+    expect(first).toHaveLength(2);
+    expect(first.map((f) => f.id)).toEqual(second.map((f) => f.id));
+    expect(first.map((f) => f.aggregation?.samples[0])).toEqual([
+      '.claude/skills/alpha/references/ref-0.md',
+      '.claude/skills/zeta/references/ref-0.md',
+    ]);
+    for (const finding of first) {
+      expect(finding.locations.map((loc) => loc.path)).toEqual(finding.aggregation!.samples);
+    }
+  });
+
+  it('keeps long structured paths full and truncates only display layers', () => {
+    const dir = makeTempDir('riglint-signal-long-');
+    writeFile(dir, 'SKILL.md', '---\nname: long-path\ndescription: Long paths.\n---\n\nBody.\n');
+    for (let i = 0; i < 6; i++) {
+      writeFile(
+        dir,
+        `references/ordinary/a-${'segment-'.repeat(12)}${i}.md`,
+        '# Long\n',
+      );
+    }
+    const inv = scanSkillDir(dir, { homeDir: makeTempDir('riglint-signal-home-long-') });
+    const report = auditInventory(inv, { lang: 'en', generatedAt: null });
+    const finding = report.findings.find((f) => f.ruleId === 'RL-SKL-03')!;
+    const longPath = finding.aggregation!.samples[0];
+    expect(longPath.length).toBeGreaterThan(96);
+    expect(finding.locations.map((loc) => loc.path)).toEqual(finding.aggregation!.samples);
+    expect(finding.message).not.toContain('references/');
+    expect(finding.evidence).not.toContain('references/');
+
+    const truncated = truncateDisplayPath(longPath);
+    expect(truncated).toContain('…');
+    expect(truncated.length).toBeLessThanOrEqual(96);
+
+    const terminal = formatTerminalReport(report, { lang: 'en', color: false, redact: false });
+    expect(terminal).toContain(truncated);
+    expect(terminal).not.toContain(longPath);
+
+    const markdown = formatMarkdownReport(report, { lang: 'en', redact: false });
+    expect(markdown).toContain(truncated);
+    expect(markdown).not.toContain(longPath);
+
+    const html = renderHtmlReport(report, { lang: 'en', redact: false, generatedAt: null });
+    expect(html).toContain(`<code class="rl-path-chip">${truncated}</code>`);
+    expect(html).not.toContain(`<code class="rl-path-chip">${longPath}</code>`);
+    expect(html).toMatch(/data-search="[^"]*…[^"]*"/);
+    expect(html).not.toMatch(new RegExp(`data-search="[^"]*${longPath}`));
+    // Full paths remain in structured JSON embedded for the client.
+    expect(html).toContain(longPath);
+  });
+
+  it('escapes pipes and backslashes in aggregated Markdown table cells', () => {
+    const dir = makeTempDir('riglint-signal-escape-');
+    writeFile(dir, 'SKILL.md', '---\nname: escape\ndescription: Escaping.\n---\n\nBody.\n');
+    writeFile(dir, 'references/pipe|name.md', '# Pipe\n');
+    writeFile(dir, 'references/back\\slash.md', '# Backslash\n');
+    const inv = scanSkillDir(dir, { homeDir: makeTempDir('riglint-signal-home-escape-') });
+    const report = auditInventory(inv, { lang: 'en', generatedAt: null });
+    const finding = report.findings.find((f) => f.ruleId === 'RL-SKL-03')!;
+    expect(finding.aggregation!.samples).toEqual([
+      'references/back\\slash.md',
+      'references/pipe|name.md',
+    ]);
+    const markdown = formatMarkdownReport(report, { lang: 'en', redact: false });
+    expect(markdown).toContain('references/back\\\\slash.md');
+    expect(markdown).toContain('references/pipe\\|name.md');
+    expect(markdown).not.toContain('references/back\\slash.md');
+    expect(markdown).not.toContain('references/pipe|name.md');
   });
 });
 

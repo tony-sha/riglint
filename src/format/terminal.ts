@@ -9,7 +9,7 @@ import type {
   RigLintReport,
   Severity,
 } from '../types/index.js';
-import { redactReport, stripControlChars } from '../utils/index.js';
+import { redactReport, stripControlChars, truncateDisplayPath } from '../utils/index.js';
 
 const PILLAR_IDS: readonly PillarId[] = [
   'context-budget',
@@ -224,7 +224,7 @@ export function formatTerminalReport(
     for (const f of visible) {
       const primaryLoc = f.locations[0];
       const locStr = primaryLoc
-        ? `${clean(primaryLoc.path)}${primaryLoc.line !== undefined ? `:${primaryLoc.line}` : ''}`
+        ? `${truncateDisplayPath(clean(primaryLoc.path))}${primaryLoc.line !== undefined ? `:${primaryLoc.line}` : ''}`
         : '';
       lines.push(
         `  ${severityTag(f.severity, useColor, locale)} ${bold(clean(f.ruleId))}  ${clean(f.title)}`,

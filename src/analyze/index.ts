@@ -53,9 +53,11 @@ function normalizeFinding(finding: Finding): Finding {
     normalized.evidence = clip(finding.evidence, MAX_EVIDENCE_LEN);
   }
   if (finding.aggregation !== undefined) {
+    // Keep structured sample paths consistent with locations[].path (full
+    // relative paths); display layers truncate long paths by width.
     normalized.aggregation = {
       total: finding.aggregation.total,
-      samples: finding.aggregation.samples.map((sample) => clip(sample, MAX_EVIDENCE_LEN)),
+      samples: [...finding.aggregation.samples],
       omitted: finding.aggregation.omitted,
     };
   }
