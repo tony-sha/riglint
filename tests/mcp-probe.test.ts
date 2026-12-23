@@ -1240,12 +1240,98 @@ describe('TOML triple-quoted argument parity', () => {
     expect(launchEntry?.env).toEqual({ A: 'x}y,z"q', B: "don't,}z", C: 'plain' });
   });
 
+  it('keeps one trailing quote in a four-quote triple-double args terminator', () => {
+    expectParity(
+      [
+        '[mcp_servers.srv]',
+        `command = ${JSON.stringify(NODE)}`,
+        'args = ["""',
+        'abc""""]',
+        '',
+      ].join('\n'),
+      ['abc"']
+    );
+  });
+
+  it('keeps two trailing quotes in a five-quote triple-double args terminator', () => {
+    expectParity(
+      [
+        '[mcp_servers.srv]',
+        `command = ${JSON.stringify(NODE)}`,
+        'args = ["""',
+        'abc"""""]',
+        '',
+      ].join('\n'),
+      ['abc""']
+    );
+  });
+
+  it('keeps trailing quotes in four- and five-quote triple-single args terminators', () => {
+    expectParity(
+      [
+        '[mcp_servers.srv]',
+        `command = ${JSON.stringify(NODE)}`,
+        "args = ['''",
+        "abc'''']",
+        '',
+      ].join('\n'),
+      ["abc'"]
+    );
+    expectParity(
+      [
+        '[mcp_servers.srv]',
+        `command = ${JSON.stringify(NODE)}`,
+        "args = ['''",
+        "abc''''']",
+        '',
+      ].join('\n'),
+      ["abc''"]
+    );
+  });
+
+  it('handles four- and five-quote command terminators without swallowing following args', () => {
+    for (const [run, command] of [
+      ['""""', 'abc"'],
+      ['"""""', 'abc""'],
+    ] as const) {
+      const toml = [
+        '[mcp_servers.srv]',
+        'command = """',
+        `abc${run}`,
+        'args = ["x"]',
+        '',
+      ].join('\n');
+      const staticEntry = parseTomlMcpServers(toml).entries.find((entry) => entry.name === 'srv');
+      const launchEntry = parseTomlLaunchSpec(toml).get('srv');
+      expect(launchEntry?.command).toBe(command);
+      expect(launchEntry?.args).toEqual(['x']);
+      expect(staticEntry).toBeDefined();
+      expect(staticEntry?.argsCount).toBe(1);
+      expect(staticEntry?.commandDisplay).toBe(command);
+      expect(staticEntry?.configHash).toBe(stdioHash(command, ['x']));
+      expect(staticEntry?.configHash).toBe(stdioHash(launchEntry?.command ?? null, launchEntry?.args ?? []));
+    }
+  });
+
+  it('keeps trailing quotes before four- and five-quote closes in inline env values', () => {
+    const tdOpen = '"""';
+    const tsOpen = "'''";
+    const toml = [
+      '[mcp_servers.srv]',
+      `command = ${JSON.stringify(NODE)}`,
+      `env = { A = ${tdOpen}abc${'"'.repeat(4)}, B = ${tdOpen}abc${'"'.repeat(5)}, C = ${tsOpen}abc${"'".repeat(4)}, D = ${tsOpen}abc${"'".repeat(5)} }`,
+      '',
+    ].join('\n');
+    const launchEntry = parseTomlLaunchSpec(toml).get('srv');
+    expect(launchEntry?.env).toEqual({ A: 'abc"', B: 'abc""', C: "abc'", D: "abc''" });
+  });
+
   it('probes a codex TOML server whose triple-quoted args contain quotes, apostrophes, and brackets', async () => {
     const dir = freshDir('probe-codex-triple-args');
     const codexHome = join(dir, 'codex');
     mkdirSync(codexHome, { recursive: true });
     const cfg = join(codexHome, 'config.toml');
-    const expectedArgs = [FIXTURE, 'a"b', "don't]", 'x[y]z'];
+    const expectedArgs = [FIXTURE, 'a"b', "don't]", 'x[y]z', 'a"b"'];
     const { env: fixtureEnvVars } = fixtureEnv(dir);
     writeFileSync(
       cfg,
@@ -1262,6 +1348,8 @@ describe('TOML triple-quoted argument parity', () => {
         "don't]''',",
         '  """',
         'x[y]z""",',
+        '  """',
+        'a"b"""",',
         ']',
         '',
         '[mcp_servers.srv.env]',

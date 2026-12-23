@@ -193,6 +193,12 @@ function parseTableSegments(headerInner: string): string[] | null {
 
 // Determine whether an accumulated value text has all strings closed and
 // brackets balanced. Comments are ignored outside strings.
+function tripleQuoteRunLength(text: string, start: number, quote: '"' | "'"): number {
+  let run = 0;
+  while (text[start + run] === quote) run++;
+  return run;
+}
+
 function isValueComplete(text: string): boolean {
   let depth = 0;
   let inSingle = false;
@@ -203,18 +209,20 @@ function isValueComplete(text: string): boolean {
     const ch = text[i];
     const next2 = text.slice(i, i + 3);
     if (tripleDouble) {
-      if (next2 === '"""') {
-        tripleDouble = false;
-        i += 2;
-      } else if (ch === '\\') {
+      if (ch === '\\') {
         i++;
+      } else if (ch === '"') {
+        const run = tripleQuoteRunLength(text, i, '"');
+        if (run >= 3 && run <= 5) tripleDouble = false;
+        i += run - 1;
       }
       continue;
     }
     if (tripleSingle) {
-      if (next2 === "'''") {
-        tripleSingle = false;
-        i += 2;
+      if (ch === "'") {
+        const run = tripleQuoteRunLength(text, i, "'");
+        if (run >= 3 && run <= 5) tripleSingle = false;
+        i += run - 1;
       }
       continue;
     }
@@ -282,12 +290,16 @@ function stripLeadingNewline(value: string): string {
 
 function findTripleClose(text: string, start: number, delim: '"""' | "'''"): number {
   const isDouble = delim === '"""';
+  const quote = isDouble ? '"' : "'";
   for (let i = start; i < text.length; i++) {
     if (isDouble && text[i] === '\\') {
       i++;
       continue;
     }
-    if (text.startsWith(delim, i)) return i;
+    if (text[i] !== quote) continue;
+    const run = tripleQuoteRunLength(text, i, quote);
+    if (run >= 3 && run <= 5) return i + run - 3;
+    i += run - 1;
   }
   return -1;
 }
@@ -347,16 +359,18 @@ function parseStringArray(text: string): string[] {
     if (inTripleDouble) {
       if (ch === '\\') {
         i++;
-      } else if (text.startsWith('"""', i)) {
-        inTripleDouble = false;
-        i += 2;
+      } else if (ch === '"') {
+        const run = tripleQuoteRunLength(text, i, '"');
+        if (run >= 3 && run <= 5) inTripleDouble = false;
+        i += run - 1;
       }
       continue;
     }
     if (inTripleSingle) {
-      if (text.startsWith("'''", i)) {
-        inTripleSingle = false;
-        i += 2;
+      if (ch === "'") {
+        const run = tripleQuoteRunLength(text, i, "'");
+        if (run >= 3 && run <= 5) inTripleSingle = false;
+        i += run - 1;
       }
       continue;
     }
@@ -399,22 +413,19 @@ function parseStringArray(text: string): string[] {
       continue;
     }
     if (inner.startsWith('"""', i)) {
-      i += 3;
-      const start = i;
-      while (i < len && !inner.startsWith('"""', i)) {
-        if (inner[i] === '\\') i++;
-        i++;
-      }
-      items.push(unescapeBasicString(stripLeadingNewline(inner.slice(start, i))));
-      i += 3;
+      const start = i + 3;
+      const close = findTripleClose(inner, start, '"""');
+      if (close === -1) return [];
+      items.push(unescapeBasicString(stripLeadingNewline(inner.slice(start, close))));
+      i = close + 3;
       continue;
     }
     if (inner.startsWith("'''", i)) {
-      i += 3;
-      const start = i;
-      while (i < len && !inner.startsWith("'''", i)) i++;
-      items.push(stripLeadingNewline(inner.slice(start, i)));
-      i += 3;
+      const start = i + 3;
+      const close = findTripleClose(inner, start, "'''");
+      if (close === -1) return [];
+      items.push(stripLeadingNewline(inner.slice(start, close)));
+      i = close + 3;
       continue;
     }
     if (inner[i] === '"') {
@@ -458,16 +469,18 @@ function parseInlineStringTable(text: string): Record<string, string> {
     if (inTripleDouble) {
       if (ch === '\\') {
         i++;
-      } else if (text.startsWith('"""', i)) {
-        inTripleDouble = false;
-        i += 2;
+      } else if (ch === '"') {
+        const run = tripleQuoteRunLength(text, i, '"');
+        if (run >= 3 && run <= 5) inTripleDouble = false;
+        i += run - 1;
       }
       continue;
     }
     if (inTripleSingle) {
-      if (text.startsWith("'''", i)) {
-        inTripleSingle = false;
-        i += 2;
+      if (ch === "'") {
+        const run = tripleQuoteRunLength(text, i, "'");
+        if (run >= 3 && run <= 5) inTripleSingle = false;
+        i += run - 1;
       }
       continue;
     }
@@ -511,25 +524,30 @@ function parseInlineStringTable(text: string): Record<string, string> {
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
     if (td) {
-      buf += ch;
       if (ch === '\\') {
+        buf += ch;
         if (i + 1 < inner.length) buf += inner[++i];
         continue;
       }
-      if (inner.startsWith('"""', i)) {
-        buf += '""';
-        i += 2;
-        td = false;
+      if (ch === '"') {
+        const run = tripleQuoteRunLength(inner, i, '"');
+        buf += inner.slice(i, i + run);
+        i += run - 1;
+        if (run >= 3 && run <= 5) td = false;
+        continue;
       }
+      buf += ch;
       continue;
     }
     if (ts) {
-      buf += ch;
-      if (inner.startsWith("'''", i)) {
-        buf += "''";
-        i += 2;
-        ts = false;
+      if (ch === "'") {
+        const run = tripleQuoteRunLength(inner, i, "'");
+        buf += inner.slice(i, i + run);
+        i += run - 1;
+        if (run >= 3 && run <= 5) ts = false;
+        continue;
       }
+      buf += ch;
       continue;
     }
     if (db) {

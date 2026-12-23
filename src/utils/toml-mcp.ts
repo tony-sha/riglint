@@ -86,6 +86,28 @@ function unescapeBasicString(raw: string): string {
   return out;
 }
 
+function tripleQuoteRunLength(text: string, start: number, quote: '"' | "'"): number {
+  let run = 0;
+  while (text[start + run] === quote) run++;
+  return run;
+}
+
+function findTripleClose(text: string, start: number, delim: '"""' | "'''"): number {
+  const isDouble = delim === '"""';
+  const quote = isDouble ? '"' : "'";
+  for (let i = start; i < text.length; i++) {
+    if (isDouble && text[i] === '\\') {
+      i++;
+      continue;
+    }
+    if (text[i] !== quote) continue;
+    const run = tripleQuoteRunLength(text, i, quote);
+    if (run >= 3 && run <= 5) return i + run - 3;
+    i += run - 1;
+  }
+  return -1;
+}
+
 function parseTableSegments(headerInner: string): string[] | null {
   const segments: string[] = [];
   let i = 0;
@@ -219,18 +241,20 @@ function consumeBalanced(
     for (let i = offset; i < s.length; i++) {
       const ch = s[i];
       if (inTripleDouble) {
-        if (s.startsWith('"""', i)) {
-          inTripleDouble = false;
-          i += 2;
-        } else if (ch === '\\') {
+        if (ch === '\\') {
           i++;
+        } else if (ch === '"') {
+          const run = tripleQuoteRunLength(s, i, '"');
+          if (run >= 3 && run <= 5) inTripleDouble = false;
+          i += run - 1;
         }
         continue;
       }
       if (inTripleSingle) {
-        if (s.startsWith("'''", i)) {
-          inTripleSingle = false;
-          i += 2;
+        if (ch === "'") {
+          const run = tripleQuoteRunLength(s, i, "'");
+          if (run >= 3 && run <= 5) inTripleSingle = false;
+          i += run - 1;
         }
         continue;
       }
@@ -305,30 +329,17 @@ function consumeTripleString(
   else if (combined === '') trimFirstLineBreak = true;
   let lineIdx = startLine;
 
-  const findClose = (s: string, offset: number): number => {
-    for (let i = offset; i < s.length; i++) {
-      if (isDouble && s[i] === '\\') {
-        i++;
-        continue;
-      }
-      if (s.startsWith(delim, i)) {
-        return i;
-      }
-    }
-    return -1;
-  };
-
-  let closeIdx = findClose(combined, 0);
+  let closeIdx = findTripleClose(combined, 0, delim);
   while (closeIdx === -1 && lineIdx + 1 < lines.length) {
     lineIdx++;
     if (trimFirstLineBreak) {
       combined += lines[lineIdx];
       trimFirstLineBreak = false;
-      closeIdx = findClose(combined, 0);
+      closeIdx = findTripleClose(combined, 0, delim);
     } else {
       const prevLen = combined.length + 1;
       combined += '\n' + lines[lineIdx];
-      closeIdx = findClose(combined, prevLen);
+      closeIdx = findTripleClose(combined, prevLen, delim);
     }
   }
 
@@ -372,26 +383,23 @@ function parseStringArray(rawArray: string): string[] {
     }
 
     if (inner.startsWith('"""', i)) {
-      i += 3;
-      const start = i;
-      while (i < len && !inner.startsWith('"""', i)) {
-        if (inner[i] === '\\') i++;
-        i++;
-      }
-      let value = inner.slice(start, i);
+      const start = i + 3;
+      const close = findTripleClose(inner, start, '"""');
+      if (close === -1) return [];
+      let value = inner.slice(start, close);
       if (value.startsWith('\n')) value = value.slice(1);
       items.push(unescapeBasicString(value));
-      i += 3;
+      i = close + 3;
       continue;
     }
     if (inner.startsWith("'''", i)) {
-      i += 3;
-      const start = i;
-      while (i < len && !inner.startsWith("'''", i)) i++;
-      let value = inner.slice(start, i);
+      const start = i + 3;
+      const close = findTripleClose(inner, start, "'''");
+      if (close === -1) return [];
+      let value = inner.slice(start, close);
       if (value.startsWith('\n')) value = value.slice(1);
       items.push(value);
-      i += 3;
+      i = close + 3;
       continue;
     }
     if (inner[i] === '"') {
