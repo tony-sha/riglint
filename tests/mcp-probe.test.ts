@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runMcpProbe } from '../src/adapters/mcp-probe.js';
 import { readMcpServerLaunchSpec } from '../src/adapters/mcp-launch.js';
+import { parseTomlLaunchSpec } from '../src/adapters/toml-launch.js';
 import {
   AdapterError,
   TraceWriter,
@@ -22,6 +23,7 @@ import {
   resolveMcpServerForLaunch,
 } from '../src/adapters/index.js';
 import { sha256Hex, shortHash } from '../src/utils/hash.js';
+import { parseTomlMcpServers } from '../src/utils/toml-mcp.js';
 import type { McpServerRecord, RigInventory } from '../src/types/inventory.js';
 import type { McpProbeOptions } from '../src/adapters/types.js';
 
@@ -1169,4 +1171,127 @@ describe('readMcpServerLaunchSpec — config reconstruction', () => {
       expect(spec.args.length).toBeGreaterThan(0);
     }
   });
+});
+
+describe('TOML triple-quoted argument parity', () => {
+  function expectParity(toml: string, expectedArgs: string[]): void {
+    const staticEntry = parseTomlMcpServers(toml).entries.find((entry) => entry.name === 'srv');
+    const launchEntry = parseTomlLaunchSpec(toml).get('srv');
+    expect(staticEntry).toBeDefined();
+    expect(launchEntry).toBeDefined();
+    expect(launchEntry?.command).toBe(NODE);
+    expect(launchEntry?.args).toEqual(expectedArgs);
+    expect(staticEntry?.argsCount).toBe(expectedArgs.length);
+    expect(staticEntry?.configHash).toBe(stdioHash(NODE, expectedArgs));
+    expect(staticEntry?.configHash).toBe(stdioHash(launchEntry?.command ?? null, launchEntry?.args ?? []));
+  }
+
+  it('keeps unescaped quotes inside triple-double args', () => {
+    expectParity(
+      [
+        '[mcp_servers.srv]',
+        `command = ${JSON.stringify(NODE)}`,
+        'args = ["""',
+        'a"b"""]',
+        '',
+      ].join('\n'),
+      ['a"b']
+    );
+  });
+
+  it('keeps apostrophes inside triple-single args', () => {
+    expectParity(
+      [
+        '[mcp_servers.srv]',
+        `command = ${JSON.stringify(NODE)}`,
+        "args = ['''",
+        "don't''']",
+        '',
+      ].join('\n'),
+      ["don't"]
+    );
+  });
+
+  it('ignores brackets inside triple-quoted args during outer array scanning', () => {
+    expectParity(
+      [
+        '[mcp_servers.srv]',
+        `command = ${JSON.stringify(NODE)}`,
+        'args = [',
+        '  """',
+        'a]b[c""",',
+        "  '''",
+        "don't]''',",
+        ']',
+        '',
+      ].join('\n'),
+      ['a]b[c', "don't]"]
+    );
+  });
+
+  it('keeps triple-quoted inline env values with commas, braces, quotes, and apostrophes', () => {
+    const toml = [
+      '[mcp_servers.srv]',
+      `command = ${JSON.stringify(NODE)}`,
+      'env = { A = """x}y,z"q""", B = \'\'\'don\'t,}z\'\'\', C = "plain" }',
+      '',
+    ].join('\n');
+    const launchEntry = parseTomlLaunchSpec(toml).get('srv');
+    expect(launchEntry?.env).toEqual({ A: 'x}y,z"q', B: "don't,}z", C: 'plain' });
+  });
+
+  it('probes a codex TOML server whose triple-quoted args contain quotes, apostrophes, and brackets', async () => {
+    const dir = freshDir('probe-codex-triple-args');
+    const codexHome = join(dir, 'codex');
+    mkdirSync(codexHome, { recursive: true });
+    const cfg = join(codexHome, 'config.toml');
+    const expectedArgs = [FIXTURE, 'a"b', "don't]", 'x[y]z'];
+    const { env: fixtureEnvVars } = fixtureEnv(dir);
+    writeFileSync(
+      cfg,
+      [
+        '[mcp_servers.srv]',
+        'command = """',
+        `${NODE}"""`,
+        'args = [',
+        '  """',
+        `${FIXTURE}""",`,
+        '  """',
+        'a"b""",',
+        "  '''",
+        "don't]''',",
+        '  """',
+        'x[y]z""",',
+        ']',
+        '',
+        '[mcp_servers.srv.env]',
+        ...Object.entries(fixtureEnvVars).map(([k, v]) => `${k} = ${JSON.stringify(v)}`),
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const env = { ...isoEnv(), CODEX_HOME: codexHome };
+    const ctx = createAdapterContext({ projectDir: dir, env });
+    const { server: rec } = resolveMcpServerForLaunch(ctx.fullInventory, 'srv', {
+      agent: 'codex',
+      scope: 'global',
+    });
+    const spec = readMcpServerLaunchSpec(ctx.fullInventory, rec, { env });
+    expect(spec.command).toBe(NODE);
+    expect(spec.args).toEqual(expectedArgs);
+
+    const tracePath = join(dir, 'trace.jsonl');
+    const result = await runMcpProbe({
+      projectDir: dir,
+      serverName: 'srv',
+      env,
+      scope: 'global',
+      traceOutPath: tracePath,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.toolCount).toBe(3);
+    const trace = readTraceLines(tracePath);
+    expect(trace[0]?.kind).toBe('session_start');
+    expect(trace.some((e) => e.kind === 'mcp_started' && e.ok === true)).toBe(true);
+  }, 30000);
 });

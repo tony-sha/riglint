@@ -340,8 +340,26 @@ function parseStringArray(text: string): string[] {
   let close = -1;
   let inSingle = false;
   let inDouble = false;
+  let inTripleSingle = false;
+  let inTripleDouble = false;
   for (let i = open; i < text.length; i++) {
     const ch = text[i];
+    if (inTripleDouble) {
+      if (ch === '\\') {
+        i++;
+      } else if (text.startsWith('"""', i)) {
+        inTripleDouble = false;
+        i += 2;
+      }
+      continue;
+    }
+    if (inTripleSingle) {
+      if (text.startsWith("'''", i)) {
+        inTripleSingle = false;
+        i += 2;
+      }
+      continue;
+    }
     if (inDouble) {
       if (ch === '\\') i++;
       else if (ch === '"') inDouble = false;
@@ -351,7 +369,13 @@ function parseStringArray(text: string): string[] {
       if (ch === "'") inSingle = false;
       continue;
     }
-    if (ch === '"') inDouble = true;
+    if (text.startsWith('"""', i)) {
+      inTripleDouble = true;
+      i += 2;
+    } else if (text.startsWith("'''", i)) {
+      inTripleSingle = true;
+      i += 2;
+    } else if (ch === '"') inDouble = true;
     else if (ch === "'") inSingle = true;
     else if (ch === '[') depth++;
     else if (ch === ']') {
@@ -427,8 +451,26 @@ function parseInlineStringTable(text: string): Record<string, string> {
   let close = -1;
   let inSingle = false;
   let inDouble = false;
+  let inTripleSingle = false;
+  let inTripleDouble = false;
   for (let i = open; i < text.length; i++) {
     const ch = text[i];
+    if (inTripleDouble) {
+      if (ch === '\\') {
+        i++;
+      } else if (text.startsWith('"""', i)) {
+        inTripleDouble = false;
+        i += 2;
+      }
+      continue;
+    }
+    if (inTripleSingle) {
+      if (text.startsWith("'''", i)) {
+        inTripleSingle = false;
+        i += 2;
+      }
+      continue;
+    }
     if (inDouble) {
       if (ch === '\\') i++;
       else if (ch === '"') inDouble = false;
@@ -438,7 +480,13 @@ function parseInlineStringTable(text: string): Record<string, string> {
       if (ch === "'") inSingle = false;
       continue;
     }
-    if (ch === '"') inDouble = true;
+    if (text.startsWith('"""', i)) {
+      inTripleDouble = true;
+      i += 2;
+    } else if (text.startsWith("'''", i)) {
+      inTripleSingle = true;
+      i += 2;
+    } else if (ch === '"') inDouble = true;
     else if (ch === "'") inSingle = true;
     else if (ch === '{') depth++;
     else if (ch === '}') {
@@ -458,8 +506,32 @@ function parseInlineStringTable(text: string): Record<string, string> {
   let d = 0;
   let s = false;
   let db = false;
+  let ts = false;
+  let td = false;
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
+    if (td) {
+      buf += ch;
+      if (ch === '\\') {
+        if (i + 1 < inner.length) buf += inner[++i];
+        continue;
+      }
+      if (inner.startsWith('"""', i)) {
+        buf += '""';
+        i += 2;
+        td = false;
+      }
+      continue;
+    }
+    if (ts) {
+      buf += ch;
+      if (inner.startsWith("'''", i)) {
+        buf += "''";
+        i += 2;
+        ts = false;
+      }
+      continue;
+    }
     if (db) {
       buf += ch;
       if (ch === '\\') {
@@ -474,7 +546,15 @@ function parseInlineStringTable(text: string): Record<string, string> {
       if (ch === "'") s = false;
       continue;
     }
-    if (ch === '"') {
+    if (inner.startsWith('"""', i)) {
+      td = true;
+      buf += '"""';
+      i += 2;
+    } else if (inner.startsWith("'''", i)) {
+      ts = true;
+      buf += "'''";
+      i += 2;
+    } else if (ch === '"') {
       db = true;
       buf += ch;
     } else if (ch === "'") {
