@@ -39,7 +39,7 @@ function zeroDrops(): Record<TraceDropReason, number> {
 function makeBaseline(): RigLintReport {
   return {
     schemaVersion: '1.0',
-    toolVersion: '0.1.1',
+    toolVersion: '0.2.0',
     generatedAt: null,
     redacted: false,
     locale: 'zh-CN',
@@ -319,7 +319,7 @@ function makeRuntime(): RigRuntimeReport {
 function makeTraceReport(): RigLintTraceReport {
   return {
     schemaVersion: '1.0',
-    toolVersion: '0.1.1',
+    toolVersion: '0.2.0',
     redacted: false,
     baseline: makeBaseline(),
     runtime: makeRuntime(),
@@ -341,7 +341,7 @@ describe('redactTraceReport', () => {
 
     expect(redacted.redacted).toBe(true);
     expect(redacted.schemaVersion).toBe('1.0');
-    expect(redacted.toolVersion).toBe('0.1.1');
+    expect(redacted.toolVersion).toBe('0.2.0');
 
     // Baseline is delegated to existing redactReport.
     expect(redacted.baseline.redacted).toBe(true);

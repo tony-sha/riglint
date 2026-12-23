@@ -572,7 +572,7 @@ describe('outputs, redaction and MCP integration', () => {
     expect(json).not.toContain('staticTotal');
     const terminal = formatTerminalReport(report);
     const markdown = formatMarkdownReport(report);
-    const sarif = formatSarifReport(report, { toolVersion: '0.1.1' });
+    const sarif = formatSarifReport(report, { toolVersion: '0.2.0' });
     expect(terminal).not.toContain('static ');
     expect(markdown).not.toContain('Effective MCP');
     expect(sarif).not.toContain('staticScore');
@@ -588,7 +588,7 @@ describe('outputs, redaction and MCP integration', () => {
       const r = audit(inv, [makeRecord(servers[0])], { lang });
       const terminal = formatTerminalReport(r, { verbose: true });
       const markdown = formatMarkdownReport(r);
-      const sarif = JSON.parse(formatSarifReport(r, { toolVersion: '0.1.1' })) as {
+      const sarif = JSON.parse(formatSarifReport(r, { toolVersion: '0.2.0' })) as {
         runs: Array<{ properties: Record<string, unknown> }>;
       };
       expect(terminal).toContain('13447');
@@ -830,6 +830,156 @@ describe('outputs, redaction and MCP integration', () => {
       effectiveMcpTokens: 8047 + 149 * 1800,
       effectiveTotalStartupTokens: 8047 + 149 * 1800,
     });
+  });
+
+  it('preserves incomplete-scan lower bounds alongside measurements through 18 KiB and 300 B compaction', () => {
+    const servers = fourServers();
+    const inv = baseInventory({ mcpServers: servers, scanTruncated: true });
+    const report = audit(inv, [makeRecord(servers[0])]);
+    expect(report.scanMeta.scanTruncated).toBe(true);
+    expect(report.score.lowerBound).toBe(true);
+    expect(report.score.incomplete).toBe(true);
+    expect(report.score.staticTotal).toBeDefined();
+    expect(report.score.staticGrade).toBeDefined();
+    const payload = {
+      summary: report.summary,
+      score: report.score,
+      contextTax: report.contextTax,
+      scanMeta: report.scanMeta,
+      findings: Array.from({ length: 200 }, (_, i) => ({ id: `f${i}`, pad: 'x'.repeat(80) })),
+      incompleteScan: true,
+      scoreLowerBound: true,
+      scoreIncomplete: true,
+      uniqueSkillsLowerBound: true,
+      uniqueSkillsIncomplete: true,
+    };
+    expect(Buffer.byteLength(JSON.stringify(payload), 'utf8')).toBeGreaterThan(18 * 1024);
+
+    const compactOut = compactToolPayload(payload);
+    expect(Buffer.byteLength(compactOut, 'utf8')).toBeLessThanOrEqual(18 * 1024);
+    const compact = JSON.parse(compactOut) as {
+      truncated?: boolean;
+      findings?: unknown[];
+      incompleteScan?: boolean;
+      scoreLowerBound?: boolean;
+      scoreIncomplete?: boolean;
+      uniqueSkillsLowerBound?: boolean;
+      uniqueSkillsIncomplete?: boolean;
+      scanMeta: { scanTruncated: boolean };
+      summary: { uniqueSkillsLowerBound?: boolean; uniqueSkillsIncomplete?: boolean };
+      score: { lowerBound?: boolean; incomplete?: boolean; staticTotal?: number; staticGrade?: string };
+      contextTax: {
+        effectiveMcpTokens: number;
+        effectiveTotalStartupTokens: number;
+        mcpMeasurement: {
+          coverage: string;
+          servers: Array<{ serverRef: string }>;
+          staticMcpTokens: number;
+        };
+      };
+    };
+    expect(compact.truncated).toBe(true);
+    expect(compact.findings!.length).toBeLessThan(200);
+    expect(compact.incompleteScan).toBe(true);
+    expect(compact.scoreLowerBound).toBe(true);
+    expect(compact.scoreIncomplete).toBe(true);
+    expect(compact.uniqueSkillsLowerBound).toBe(true);
+    expect(compact.uniqueSkillsIncomplete).toBe(true);
+    expect(compact.scanMeta.scanTruncated).toBe(true);
+    expect(compact.summary.uniqueSkillsLowerBound).toBe(true);
+    expect(compact.summary.uniqueSkillsIncomplete).toBe(true);
+    expect(compact.score.lowerBound).toBe(true);
+    expect(compact.score.incomplete).toBe(true);
+    expect(compact.score.staticTotal).toBe(report.score.staticTotal);
+    expect(compact.score.staticGrade).toBe(report.score.staticGrade);
+    expect(compact.contextTax.effectiveMcpTokens).toBe(13447);
+    expect(compact.contextTax.effectiveTotalStartupTokens).toBe(13447);
+    expect(compact.contextTax.mcpMeasurement.coverage).toBe('partial');
+    expect(compact.contextTax.mcpMeasurement.staticMcpTokens).toBe(7200);
+    expect(compact.contextTax.mcpMeasurement.servers).toEqual(
+      report.contextTax.mcpMeasurement!.servers,
+    );
+
+    const tinyOut = compactToolPayload(payload, 300);
+    expect(Buffer.byteLength(tinyOut, 'utf8')).toBeLessThanOrEqual(300);
+    const tiny = JSON.parse(tinyOut) as {
+      truncated?: boolean;
+      incompleteScan?: boolean;
+      scoreLowerBound?: boolean;
+      scoreIncomplete?: boolean;
+      score: { staticTotal?: number; staticGrade?: string };
+      contextTax: {
+        effectiveMcpTokens?: number;
+        effectiveTotalStartupTokens?: number;
+        mcpMeasurement: { coverage?: string; staticMcpTokens?: number; servers?: unknown };
+      };
+    };
+    expect(tiny.truncated).toBe(true);
+    // Incomplete-scan lower-bound markers must survive even when low-priority
+    // measurement fields are trimmed to meet the byte budget.
+    expect(tiny.incompleteScan).toBe(true);
+    expect(tiny.scoreLowerBound).toBe(true);
+    expect(tiny.score.staticTotal).toBe(report.score.staticTotal);
+    expect(tiny.score.staticGrade).toBe(report.score.staticGrade);
+    expect(tiny.contextTax.mcpMeasurement.coverage).toBe('partial');
+    expect(tiny.contextTax.mcpMeasurement.servers).toBeUndefined();
+  });
+
+  it('keeps incomplete-scan markers in the 18 KiB full fallback alongside measurement baseline', () => {
+    const servers = Array.from({ length: 150 }, (_, i) => makeMcp(`trunc-big-${i}`));
+    const inv = baseInventory({ mcpServers: servers, scanTruncated: true });
+    const report = audit(inv, [makeRecord(servers[0])]);
+    const payload = {
+      summary: report.summary,
+      score: report.score,
+      contextTax: report.contextTax,
+      scanMeta: report.scanMeta,
+      findings: [],
+      incompleteScan: true,
+      scoreLowerBound: true,
+      scoreIncomplete: true,
+      uniqueSkillsLowerBound: true,
+      uniqueSkillsIncomplete: true,
+    };
+    const out = compactToolPayload(payload);
+    expect(Buffer.byteLength(out, 'utf8')).toBeLessThanOrEqual(18 * 1024);
+    const compact = JSON.parse(out) as {
+      truncated?: boolean;
+      note?: string;
+      incompleteScan?: boolean;
+      scoreLowerBound?: boolean;
+      scoreIncomplete?: boolean;
+      uniqueSkillsLowerBound?: boolean;
+      uniqueSkillsIncomplete?: boolean;
+      scanMeta?: { scanTruncated: boolean };
+      score?: { lowerBound?: boolean; incomplete?: boolean; staticTotal?: number; staticGrade?: string };
+      contextTax?: {
+        effectiveMcpTokens: number;
+        effectiveTotalStartupTokens: number;
+        mcpMeasurement: {
+          coverage: string;
+          staticTotalStartupTokens: number;
+          effectiveTotalStartupTokens: number;
+          servers: unknown[];
+        };
+      };
+    };
+    expect(compact.truncated).toBe(true);
+    expect(compact.incompleteScan).toBe(true);
+    expect(compact.scoreLowerBound).toBe(true);
+    expect(compact.scoreIncomplete).toBe(true);
+    expect(compact.uniqueSkillsLowerBound).toBe(true);
+    expect(compact.uniqueSkillsIncomplete).toBe(true);
+    expect(compact.scanMeta?.scanTruncated).toBe(true);
+    expect(compact.score?.lowerBound).toBe(true);
+    expect(compact.score?.incomplete).toBe(true);
+    expect(compact.score?.staticTotal).toBe(report.score.staticTotal);
+    expect(compact.score?.staticGrade).toBe(report.score.staticGrade);
+    expect(compact.contextTax?.mcpMeasurement.servers).toEqual([]);
+    expect(compact.contextTax?.mcpMeasurement.coverage).toBe('partial');
+    expect(compact.contextTax?.mcpMeasurement.staticTotalStartupTokens).toBe(150 * 1800);
+    expect(compact.contextTax?.effectiveMcpTokens).toBe(8047 + 149 * 1800);
+    expect(compact.contextTax?.effectiveTotalStartupTokens).toBe(8047 + 149 * 1800);
   });
 
   it('MCP tools accept measurements and return effective fields; invalid input does not audit', () => {

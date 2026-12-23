@@ -2031,7 +2031,7 @@ describe('static, SARIF/HTML, MCP, Pi, and browser-boundary regression', () => {
     const baseline = auditInventory(inventory, {
       lang: 'en',
       generatedAt: null,
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     expect(baseline.findings.every((finding) => finding.ruleId in RULE_METADATA)).toBe(true);
     expect(baseline.findings.some((finding) => finding.ruleId.startsWith('RL-RUN-'))).toBe(false);
@@ -2041,7 +2041,7 @@ describe('static, SARIF/HTML, MCP, Pi, and browser-boundary regression', () => {
     const baseline = auditInventory(inventory, {
       lang: 'en',
       generatedAt: null,
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     const redacted = browserApi.redactReport(baseline, { homeDirs: [homeDir] });
     expect(redacted.redacted).toBe(true);
@@ -2090,7 +2090,7 @@ describe('static, SARIF/HTML, MCP, Pi, and browser-boundary regression', () => {
       cwd: projectDir,
       homeDir,
       env: baseEnv,
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     expect(runtime.tools.map((tool) => tool.name)).toEqual(expectedTools);
     const auditResult = runtime.callTool('riglint_audit', {

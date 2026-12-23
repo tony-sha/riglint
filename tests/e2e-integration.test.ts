@@ -45,7 +45,7 @@ describe('E2E integration, security boundaries & dogfooding', () => {
         const baseline = auditInventory(inventory, {
           lang: 'en',
           generatedAt: null,
-          toolVersion: '0.1.1',
+          toolVersion: '0.2.0',
         });
         const fingerprint = computeBaselineFingerprint(inventory);
         const build = (tracePreset: 'clean-matched' | 'mcp-incident' | 'mismatch-dropped') =>

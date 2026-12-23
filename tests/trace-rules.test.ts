@@ -168,7 +168,7 @@ function makeBaseline(opts: {
   };
   return {
     schemaVersion: '1.0',
-    toolVersion: '0.1.1',
+    toolVersion: '0.2.0',
     generatedAt: null,
     redacted: false,
     mode: opts.inventory.mode,

@@ -455,7 +455,7 @@ function initPlayground(): void {
     const baseline = auditInventory(inventory, {
       lang: state.lang,
       generatedAt: null,
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     return {
       inventory,
@@ -496,7 +496,7 @@ function initPlayground(): void {
     const rawReport = auditInventory(inventory, {
       lang: state.lang,
       generatedAt: null,
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     const report = redactReport(rawReport);
     const reportLocale = report.locale ?? 'en';

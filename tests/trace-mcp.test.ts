@@ -368,7 +368,7 @@ describe('trace envelope compaction', () => {
     };
     expect(parsed.truncated).toBe(true);
     expect(parsed.schemaVersion).toBe('1.0');
-    expect(parsed.toolVersion).toBe('0.1.1');
+    expect(parsed.toolVersion).toBe('0.2.0');
     expect(parsed.redacted).toBe(true);
     expect(parsed.incompleteScan).toBe(true);
     expect(parsed.scoreLowerBound).toBe(true);

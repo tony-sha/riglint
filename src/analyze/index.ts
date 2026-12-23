@@ -138,7 +138,7 @@ export function auditInventory(inventory: RigInventory, options?: AuditOptions):
 
   return {
     schemaVersion: '1.0',
-    toolVersion: options?.toolVersion ?? '0.1.1',
+    toolVersion: options?.toolVersion ?? '0.2.0',
     generatedAt: options?.generatedAt ?? null,
     redacted: false,
     locale,

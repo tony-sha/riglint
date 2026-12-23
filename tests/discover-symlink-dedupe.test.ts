@@ -32,7 +32,7 @@ function audit(inv: ReturnType<typeof scanRig>): RigLintReport {
   return auditInventory(inv, {
     lang: 'en',
     generatedAt: null,
-    toolVersion: '0.1.1',
+    toolVersion: '0.2.0',
   });
 }
 
