@@ -1,6 +1,6 @@
 // Headless Chrome QA harness using pure Node 20 CDP (zero deps, zero Node 22-only APIs)
-// Checks: 3 preset HTML reports in BOTH en & zh-CN + live Playground OOPIF iframe + lang switch,
-// 0 console/page/CSP errors, 0 SVG text clips, 0 SVG text overlaps, Light/Dark toggle, severity filters, and search box.
+// Checks: 3 preset HTML reports in BOTH en & zh-CN + live Playground static and runtime-trace modes,
+// OOPIF iframe + lang switch, 0 console/page/CSP errors, 0 SVG text clips/overlaps, theme toggle, filters, and search.
 
 import { spawn } from 'node:child_process';
 import * as crypto from 'node:crypto';
@@ -647,8 +647,92 @@ try {
         failures.push(`${label}: switching preset did not update score (${cleanScore})`);
       }
 
+      // Test runtime trace mode and synthetic trace presets
+      await ws.send('Runtime.evaluate', {
+        expression: `document.querySelector('[data-mode="trace"]')?.click()`,
+        returnByValue: true,
+      }, sessionId);
+      await new Promise((r) => setTimeout(r, 350));
+      const traceCleanEval = await ws.send('Runtime.evaluate', {
+        expression: `(() => {
+          const iframe = document.getElementById('trace-report-frame');
+          const srcdoc = iframe?.getAttribute('srcdoc') || '';
+          return {
+            traceVisible: document.getElementById('runtime-workspace')?.hidden === false,
+            staticHidden: document.getElementById('static-workspace')?.hidden === true,
+            sandbox: iframe?.getAttribute('sandbox') || '',
+            hasTracePanel: srcdoc.includes('id="rl-trace-heading"'),
+            baseline: document.getElementById('trace-metric-baseline')?.textContent || '',
+            findings: document.getElementById('trace-metric-findings')?.textContent || '',
+            sessions: document.getElementById('trace-metric-sessions')?.textContent || '',
+            cspViolations: window.__cspViolations || [],
+          };
+        })()`,
+        returnByValue: true,
+      }, sessionId);
+      const traceClean = traceCleanEval.result?.value || {};
+      if (!traceClean.traceVisible || !traceClean.staticHidden) {
+        failures.push(`${label}: runtime trace mode did not switch visible panels (${JSON.stringify(traceClean)})`);
+      }
+      if (traceClean.sandbox !== 'allow-scripts' || !traceClean.hasTracePanel) {
+        failures.push(`${label}: trace iframe did not render sandboxed runtime report (${JSON.stringify(traceClean)})`);
+      }
+      if (traceClean.baseline !== 'matched' || traceClean.findings !== '0' || traceClean.sessions !== '1') {
+        failures.push(`${label}: clean trace metrics unexpected (${JSON.stringify(traceClean)})`);
+      }
+      if (traceClean.cspViolations?.length) {
+        failures.push(`${label}: CSP violations in runtime trace mode: ${traceClean.cspViolations.join('; ')}`);
+      }
+
+      await ws.send('Runtime.evaluate', {
+        expression: `document.querySelector('[data-trace-preset="mcp-incident"]')?.click()`,
+        returnByValue: true,
+      }, sessionId);
+      await new Promise((r) => setTimeout(r, 350));
+      const traceIncidentEval = await ws.send('Runtime.evaluate', {
+        expression: `(() => {
+          const iframe = document.getElementById('trace-report-frame');
+          const srcdoc = iframe?.getAttribute('srcdoc') || '';
+          return {
+            findings: document.getElementById('trace-metric-findings')?.textContent || '',
+            severity: document.getElementById('trace-metric-severity')?.textContent || '',
+            hasRuntimeRule: srcdoc.includes('RL-RUN-'),
+            cspViolations: window.__cspViolations || [],
+          };
+        })()`,
+        returnByValue: true,
+      }, sessionId);
+      const traceIncident = traceIncidentEval.result?.value || {};
+      if (!/^[1-9]\d*$/.test(traceIncident.findings || '') || !traceIncident.hasRuntimeRule) {
+        failures.push(`${label}: incident trace did not produce findings (${JSON.stringify(traceIncident)})`);
+      }
+      if (traceIncident.cspViolations?.length) {
+        failures.push(`${label}: CSP violations after incident trace: ${traceIncident.cspViolations.join('; ')}`);
+      }
+
+      await ws.send('Runtime.evaluate', {
+        expression: `document.querySelector('[data-trace-preset="mismatch-dropped"]')?.click()`,
+        returnByValue: true,
+      }, sessionId);
+      await new Promise((r) => setTimeout(r, 350));
+      const traceMismatchEval = await ws.send('Runtime.evaluate', {
+        expression: `(() => ({
+          baseline: document.getElementById('trace-metric-baseline')?.textContent || '',
+          dropped: document.getElementById('trace-metric-dropped')?.textContent || '',
+          cspViolations: window.__cspViolations || [],
+        }))()`,
+        returnByValue: true,
+      }, sessionId);
+      const traceMismatch = traceMismatchEval.result?.value || {};
+      if (traceMismatch.baseline !== 'mismatch' || !traceMismatch.dropped.startsWith('2 dropped')) {
+        failures.push(`${label}: mismatch trace metrics unexpected (${JSON.stringify(traceMismatch)})`);
+      }
+      if (traceMismatch.cspViolations?.length) {
+        failures.push(`${label}: CSP violations after mismatch trace: ${traceMismatch.cspViolations.join('; ')}`);
+      }
+
       console.log(
-        `QA [${label}]: bloatedScore=${pgRes.score}, cleanScore=${cleanScore}, zhSwitch=true, sandbox="${pgRes.sandbox}", childFrames=${childFrames.length}, oopifTargets=${iframeTargets.length}, consoleErr=${consoleErrors.length}, pageErr=${pageErrors.length}, cspErr=${cspErrors.length}`,
+        `QA [${label}]: bloatedScore=${pgRes.score}, cleanScore=${cleanScore}, traceFindings=${traceIncident.findings}, traceMismatch=${traceMismatch.baseline}, zhSwitch=true, sandbox="${pgRes.sandbox}", childFrames=${childFrames.length}, oopifTargets=${iframeTargets.length}, consoleErr=${consoleErrors.length}, pageErr=${pageErrors.length}, cspErr=${cspErrors.length}`,
       );
     }
 

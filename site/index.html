@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-1xQSWlS4ZeEVj50NS7HbQtHCi3lcHNmX6AOIMxIMXYY='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none';">
-  <title>riglint Playground — Local AI Agent Rig Auditor</title>
+  <title>riglint Playground — Static + Runtime AI Agent Rig Auditor</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -12,7 +12,7 @@
   <header class="pg-header">
     <div class="pg-brand">
       <span class="pg-logo">riglint</span>
-      <span class="pg-badge">v0.1.1 · Playground</span>
+      <span class="pg-badge">v0.1.1 · Static + Runtime Playground</span>
       <span class="pg-privacy">100% browser-local · Zero backend · Zero uploads</span>
     </div>
     <div class="pg-header-actions">
@@ -23,12 +23,22 @@
   </header>
 
   <main class="pg-main">
-    <section class="pg-toolbar" aria-label="Preset selector">
-      <div class="pg-preset-group" role="group" aria-label="Synthetic presets">
+    <section class="pg-toolbar" aria-label="Playground controls">
+      <div class="pg-mode-group" role="group" aria-label="Analysis mode">
+        <button type="button" class="pg-mode is-active" data-mode="static" aria-pressed="true">Static Audit</button>
+        <button type="button" class="pg-mode" data-mode="trace" aria-pressed="false">Runtime Trace</button>
+      </div>
+      <div class="pg-preset-group" id="static-presets" role="group" aria-label="Synthetic rig presets">
         <span class="pg-label">Preset:</span>
         <button type="button" class="pg-chip is-active" data-preset="bloated-monorepo">Bloated Monorepo Rig</button>
         <button type="button" class="pg-chip" data-preset="colliding-skills">Colliding 12-Skill Setup</button>
         <button type="button" class="pg-chip" data-preset="clean-reference">Clean Reference Rig</button>
+      </div>
+      <div class="pg-preset-group" id="trace-presets" role="group" aria-label="Synthetic trace presets" hidden>
+        <span class="pg-label">Trace:</span>
+        <button type="button" class="pg-chip is-active" data-trace-preset="clean-matched">Clean matched run</button>
+        <button type="button" class="pg-chip" data-trace-preset="mcp-incident">MCP failure &amp; drift</button>
+        <button type="button" class="pg-chip" data-trace-preset="mismatch-dropped">Mismatch &amp; dropped rows</button>
       </div>
       <div class="pg-lang-group" role="group" aria-label="Report language">
         <span class="pg-label">Report:</span>
@@ -39,7 +49,7 @@
       <div class="pg-status" id="pg-status" role="status" aria-live="polite">Ready</div>
     </section>
 
-    <section class="pg-metrics" aria-label="Live audit summary">
+    <section class="pg-metrics" id="static-metrics" aria-label="Live audit summary">
       <article class="pg-metric-card pg-metric-score">
         <div class="pg-metric-label">Health Score</div>
         <div class="pg-metric-value-row">
@@ -65,7 +75,30 @@
       </article>
     </section>
 
-    <section class="pg-workspace">
+    <section class="pg-metrics" id="runtime-metrics" aria-label="Runtime trace summary" hidden>
+      <article class="pg-metric-card">
+        <div class="pg-metric-label">Runtime Findings</div>
+        <div class="pg-metric-value" id="trace-metric-findings">—</div>
+        <div class="pg-metric-sub" id="trace-metric-severity">0 errors · 0 warnings</div>
+      </article>
+      <article class="pg-metric-card">
+        <div class="pg-metric-label">Sessions</div>
+        <div class="pg-metric-value" id="trace-metric-sessions">—</div>
+        <div class="pg-metric-sub" id="trace-metric-coverage">0 complete · 0 incomplete</div>
+      </article>
+      <article class="pg-metric-card">
+        <div class="pg-metric-label">Baseline Match</div>
+        <div class="pg-metric-value" id="trace-metric-baseline">—</div>
+        <div class="pg-metric-sub" id="trace-metric-fingerprint">fingerprint —</div>
+      </article>
+      <article class="pg-metric-card">
+        <div class="pg-metric-label">Trace Events</div>
+        <div class="pg-metric-value" id="trace-metric-events">—</div>
+        <div class="pg-metric-sub" id="trace-metric-dropped">0 dropped events</div>
+      </article>
+    </section>
+
+    <section class="pg-workspace" id="static-workspace">
       <div class="pg-editor-pane">
         <div class="pg-tabs" role="tablist" aria-label="Virtual rig files">
           <button type="button" role="tab" aria-selected="true" class="pg-tab is-active" data-tab="CLAUDE.md">CLAUDE.md</button>
@@ -107,11 +140,52 @@
         ></iframe>
       </div>
     </section>
+
+    <section class="pg-workspace" id="runtime-workspace" hidden>
+      <div class="pg-editor-pane">
+        <div class="pg-tabs">
+          <span class="pg-tab is-active">trace.jsonl</span>
+          <button type="button" class="pg-tab" id="btn-reset-trace">Reset sample</button>
+        </div>
+        <div class="pg-editor-meta">
+          <span>trace.jsonl</span>
+          <span id="trace-editor-stats">0 lines · 0 events</span>
+        </div>
+        <textarea
+          id="pg-trace-editor"
+          class="pg-textarea"
+          spellcheck="false"
+          aria-label="Editable synthetic runtime trace JSONL"
+        ></textarea>
+        <div class="pg-editor-hint" id="pg-trace-error" role="alert"></div>
+
+        <div class="pg-diet-card">
+          <div class="pg-diet-header">
+            <h2 class="pg-diet-title">Runtime Findings</h2>
+            <span class="pg-diet-sub" id="trace-findings-sub">0 findings</span>
+          </div>
+          <ol class="pg-diet-list" id="trace-findings-list"></ol>
+        </div>
+      </div>
+
+      <div class="pg-preview-pane">
+        <div class="pg-preview-header">
+          <span class="pg-preview-title">Live Sandboxed Trace HTML Report</span>
+          <span class="pg-preview-sandbox">iframe sandbox="allow-scripts" (opaque origin)</span>
+        </div>
+        <iframe
+          id="trace-report-frame"
+          class="pg-iframe"
+          sandbox="allow-scripts"
+          title="riglint interactive HTML runtime trace report"
+        ></iframe>
+      </div>
+    </section>
   </main>
 
   <footer class="pg-footer">
-    <span>riglint · MIT License · Zero dependencies · All parsing &amp; scoring execute locally in your browser.</span>
-    <span class="pg-footer-note">Note: Preset data is synthetic. Edits never leave this tab.</span>
+    <span>riglint · MIT License · Zero dependencies · Static audit, runtime trace parsing, and scoring execute locally in your browser.</span>
+    <span class="pg-footer-note">Note: Preset and trace data are synthetic. Edits never leave this tab.</span>
   </footer>
 
   <script type="module" src="./app.js"></script>

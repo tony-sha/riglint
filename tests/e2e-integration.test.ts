@@ -2,7 +2,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { REPORT_SCRIPT_CSP_HASH } from '../src/index.js';
+import { auditInventory } from '../src/analyze/index.js';
 import { runCli } from '../src/cli/commands.js';
+import { PRESET_NAMES, getPresetInventory } from '../src/presets/index.js';
+import { analyzeParsedTrace } from '../src/trace/analyze.js';
+import { computeBaselineFingerprint } from '../src/trace/fingerprint.js';
+import { parseTraceText } from '../src/trace/parse.js';
+import { TOKEN_ESTIMATOR_VERSION } from '../src/utils/tokens.js';
+import { buildTraceSample } from '../site/trace-samples.js';
 
 const REPO_ROOT = path.resolve(import.meta.url.startsWith('file:') ? new URL('..', import.meta.url).pathname : process.cwd());
 
@@ -24,6 +31,72 @@ describe('E2E integration, security boundaries & dogfooding', () => {
     const html = fs.readFileSync(path.join(REPO_ROOT, 'site', 'index.html'), 'utf8');
     expect(html).toContain('sandbox="allow-scripts"');
     expect(html).not.toContain('allow-same-origin');
+    expect(html).toContain('data-mode="trace"');
+    expect(html).toContain('id="pg-trace-editor"');
+    expect(html).toContain('id="trace-report-frame"');
+    expect(appTs).toContain('analyzeParsedTrace');
+    expect(appTs).toContain('renderTraceHtmlReport');
+  });
+
+  describe('site runtime trace samples', () => {
+    for (const preset of PRESET_NAMES) {
+      it(`parses and analyzes all synthetic trace presets for ${preset}`, () => {
+        const inventory = getPresetInventory(preset);
+        const baseline = auditInventory(inventory, {
+          lang: 'en',
+          generatedAt: null,
+          toolVersion: '0.1.1',
+        });
+        const fingerprint = computeBaselineFingerprint(inventory);
+        const build = (tracePreset: 'clean-matched' | 'mcp-incident' | 'mismatch-dropped') =>
+          buildTraceSample({
+            preset: tracePreset,
+            inventory,
+            baseline,
+            fingerprint,
+            tokenEstimatorVersion: TOKEN_ESTIMATOR_VERSION,
+          });
+        const analyze = (text: string) =>
+          analyzeParsedTrace(parseTraceText(text), {
+            baseline,
+            baselineInventory: inventory,
+            fullInventory: inventory,
+            locale: 'en',
+          });
+
+        const clean = analyze(build('clean-matched'));
+        expect(clean.runtime.traceMeta.baselineStatus).toBe('matched');
+        expect(clean.runtime.droppedEvents.total).toBe(0);
+        expect(clean.runtime.coverage.completeSessions).toBe(1);
+        expect(clean.runtime.findings).toEqual([]);
+
+        const incident = analyze(build('mcp-incident'));
+        const ruleIds = new Set(incident.runtime.findings.map((finding) => finding.ruleId));
+        expect(incident.runtime.traceMeta.baselineStatus).toBe('matched');
+        expect(ruleIds.has('RL-RUN-01')).toBe(true);
+        expect(ruleIds.has('RL-RUN-03')).toBe(true);
+        expect(ruleIds.has('RL-RUN-04')).toBe(true);
+        expect(ruleIds.has('RL-RUN-06')).toBe(true);
+        if (baseline.collisions.length > 0) {
+          expect(ruleIds.has('RL-RUN-02')).toBe(true);
+        }
+        const primaryAgent = inventory.instructions[0]?.agent ?? 'claude';
+        const enabledMcps = inventory.mcpServers.filter(
+          (server) => server.agent === primaryAgent && server.enabled,
+        );
+        if (enabledMcps.length > 1) {
+          expect(ruleIds.has('RL-RUN-05')).toBe(true);
+        }
+
+        const mismatch = analyze(build('mismatch-dropped'));
+        expect(mismatch.runtime.traceMeta.baselineStatus).toBe('mismatch');
+        expect(mismatch.runtime.droppedEvents.total).toBe(2);
+        expect(mismatch.runtime.findings).toEqual([]);
+        expect(
+          mismatch.runtime.diagnostics.some((diagnostic) => diagnostic.code === 'baseline_mismatch'),
+        ).toBe(true);
+      });
+    }
   });
 
   it('src/index.ts and browser-safe modules have zero node:* imports', () => {

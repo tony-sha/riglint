@@ -1,36 +1,51 @@
 // Zero-backend browser Playground for riglint (zero innerHTML, strict CSP, OOPIF srcdoc preview)
 
 import {
+  analyzeParsedTrace,
   auditInventory,
+  computeBaselineFingerprint,
   estimateTokens,
   getPresetInventory,
+  parseTraceText,
   parseFrontmatter,
+  redactTraceReport,
   redactReport,
   renderHtmlReport,
+  renderTraceHtmlReport,
   scrubUrlOriginPath,
   sha256Hex,
   shortHash,
+  TOKEN_ESTIMATOR_VERSION,
   type InstructionFile,
   type LocaleOption,
   type McpServerRecord,
   type PresetName,
   type RigInventory,
   type RigLintReport,
+  type RigLintTraceReport,
   type SkillRecord,
 } from './riglint.bundle.js';
+import { buildTraceSample, type TracePresetName } from './trace-samples.js';
 
 type TabKey = 'CLAUDE.md' | 'AGENTS.md' | 'SKILL.md' | '.mcp.json';
+type PlaygroundMode = 'static' | 'trace';
 
 interface PlaygroundState {
+  mode: PlaygroundMode;
   preset: PresetName;
+  tracePreset: TracePresetName;
   activeTab: TabKey;
   theme: 'light' | 'dark';
   lang: LocaleOption;
   baseInventory: RigInventory;
   files: Record<TabKey, string>;
   editableSkillIndex: number;
+  traceText: string;
+  traceBaselineKey: string;
   lastReport: RigLintReport | null;
   lastHtml: string;
+  lastTraceReport: RigLintTraceReport | null;
+  lastTraceHtml: string;
 }
 
 function getEl<T extends HTMLElement>(id: string): T {
@@ -296,15 +311,21 @@ function initPlayground(): void {
   const loaded = loadPresetFiles(baseInventory);
 
   const state: PlaygroundState = {
+    mode: 'static',
     preset: initialPreset,
+    tracePreset: 'clean-matched',
     activeTab: 'CLAUDE.md',
     theme: 'light',
     lang: 'auto',
     baseInventory,
     files: loaded.files,
     editableSkillIndex: loaded.editableSkillIndex,
+    traceText: '',
+    traceBaselineKey: '',
     lastReport: null,
     lastHtml: '',
+    lastTraceReport: null,
+    lastTraceHtml: '',
   };
 
   const editor = getEl<HTMLTextAreaElement>('pg-editor');
@@ -314,7 +335,27 @@ function initPlayground(): void {
   const statusEl = getEl<HTMLElement>('pg-status');
   const dietListEl = getEl<HTMLOListElement>('pg-diet-list');
   const dietSummaryEl = getEl<HTMLElement>('diet-summary');
-  const iframe = getEl<HTMLIFrameElement>('report-frame');
+  const staticIframe = getEl<HTMLIFrameElement>('report-frame');
+  const traceIframe = getEl<HTMLIFrameElement>('trace-report-frame');
+  const staticMetrics = getEl<HTMLElement>('static-metrics');
+  const runtimeMetrics = getEl<HTMLElement>('runtime-metrics');
+  const staticWorkspace = getEl<HTMLElement>('static-workspace');
+  const runtimeWorkspace = getEl<HTMLElement>('runtime-workspace');
+  const staticPresets = getEl<HTMLElement>('static-presets');
+  const tracePresets = getEl<HTMLElement>('trace-presets');
+  const traceEditor = getEl<HTMLTextAreaElement>('pg-trace-editor');
+  const traceErrorEl = getEl<HTMLElement>('pg-trace-error');
+  const traceEditorStatsEl = getEl<HTMLElement>('trace-editor-stats');
+  const traceFindingsListEl = getEl<HTMLOListElement>('trace-findings-list');
+  const traceFindingsSubEl = getEl<HTMLElement>('trace-findings-sub');
+  const traceMetricFindings = getEl<HTMLElement>('trace-metric-findings');
+  const traceMetricSeverity = getEl<HTMLElement>('trace-metric-severity');
+  const traceMetricSessions = getEl<HTMLElement>('trace-metric-sessions');
+  const traceMetricCoverage = getEl<HTMLElement>('trace-metric-coverage');
+  const traceMetricBaseline = getEl<HTMLElement>('trace-metric-baseline');
+  const traceMetricFingerprint = getEl<HTMLElement>('trace-metric-fingerprint');
+  const traceMetricEvents = getEl<HTMLElement>('trace-metric-events');
+  const traceMetricDropped = getEl<HTMLElement>('trace-metric-dropped');
 
   const metricScore = getEl<HTMLElement>('metric-score');
   const metricGrade = getEl<HTMLElement>('metric-grade');
@@ -329,6 +370,7 @@ function initPlayground(): void {
   const btnTheme = getEl<HTMLButtonElement>('btn-theme');
   const btnCopyJson = getEl<HTMLButtonElement>('btn-copy-json');
   const btnDownload = getEl<HTMLButtonElement>('btn-download-html');
+  const btnResetTrace = getEl<HTMLButtonElement>('btn-reset-trace');
 
   function updateEditorStats(): void {
     const text = state.files[state.activeTab];
@@ -364,6 +406,83 @@ function initPlayground(): void {
       return li;
     });
     dietListEl.replaceChildren(...items);
+  }
+
+  function updateTraceEditorStats(): void {
+    const text = state.traceText;
+    const lines = text === '' ? 0 : text.replace(/\r\n?/g, '\n').split('\n').length;
+    const report = state.lastTraceReport;
+    if (report) {
+      traceEditorStatsEl.textContent = `${formatInt(lines)} lines · ${formatInt(report.runtime.eventCounts.total)} events · ${formatInt(report.runtime.droppedEvents.total)} dropped`;
+    } else {
+      traceEditorStatsEl.textContent = `${formatInt(lines)} lines`;
+    }
+  }
+
+  function renderRuntimeFindings(report: RigLintTraceReport): void {
+    const findings = report.runtime.findings;
+    traceFindingsSubEl.textContent = `${findings.length} finding${findings.length === 1 ? '' : 's'}`;
+    if (findings.length === 0) {
+      const empty = document.createElement('li');
+      empty.textContent = 'No runtime findings for this trace.';
+      traceFindingsListEl.replaceChildren(empty);
+      return;
+    }
+    const items = findings.slice(0, 8).map((finding) => {
+      const li = document.createElement('li');
+      const head = document.createElement('div');
+      head.className = 'pg-diet-item-head';
+      head.textContent = `${finding.ruleId} · ${finding.title}`;
+      const meta = document.createElement('div');
+      meta.className = 'pg-diet-item-meta';
+      meta.textContent = `${finding.severity} — ${finding.message}`;
+      li.append(head, meta);
+      return li;
+    });
+    traceFindingsListEl.replaceChildren(...items);
+  }
+
+  function buildCurrentBaseline(): {
+    inventory: RigInventory;
+    baseline: RigLintReport;
+    fingerprint: string;
+    parseError: string | null;
+  } {
+    const { inventory, parseError } = applyVirtualFilesToInventory(state);
+    const baseline = auditInventory(inventory, {
+      lang: state.lang,
+      generatedAt: null,
+      toolVersion: '0.1.1',
+    });
+    return {
+      inventory,
+      baseline,
+      fingerprint: computeBaselineFingerprint(inventory),
+      parseError,
+    };
+  }
+
+  function regenerateTraceSample(): void {
+    const { inventory, baseline, fingerprint } = buildCurrentBaseline();
+    state.traceText = buildTraceSample({
+      preset: state.tracePreset,
+      inventory,
+      baseline,
+      fingerprint,
+      tokenEstimatorVersion: TOKEN_ESTIMATOR_VERSION,
+    });
+    state.traceBaselineKey = `${state.preset}:${fingerprint}`;
+    state.lastTraceReport = null;
+    state.lastTraceHtml = '';
+    traceEditor.value = state.traceText;
+    updateTraceEditorStats();
+  }
+
+  function ensureTraceSampleCurrent(): void {
+    const { fingerprint } = buildCurrentBaseline();
+    if (state.traceBaselineKey !== `${state.preset}:${fingerprint}` || state.traceText.trim() === '') {
+      regenerateTraceSample();
+    }
   }
 
   function recompute(): void {
@@ -409,10 +528,70 @@ function initPlayground(): void {
     metricSkills.textContent = `${report.summary.uniqueSkills} unique / ${report.summary.skills} total skills`;
 
     renderDietPlan(report);
-    iframe.srcdoc = html;
+    staticIframe.srcdoc = html;
 
     const elapsed = (performance.now() - started).toFixed(1);
     statusEl.textContent = `Audited locally in ${elapsed} ms`;
+  }
+
+  function recomputeTrace(): void {
+    const started = performance.now();
+    const { inventory, baseline, parseError } = buildCurrentBaseline();
+    traceErrorEl.textContent = parseError ?? '';
+    try {
+      const parsed = parseTraceText(state.traceText);
+      const reportLocale = baseline.locale ?? 'en';
+      const rawReport = analyzeParsedTrace(parsed, {
+        baseline,
+        baselineInventory: inventory,
+        fullInventory: inventory,
+        locale: reportLocale,
+      });
+      const report = redactTraceReport(rawReport);
+      const html = renderTraceHtmlReport(report, {
+        lang: reportLocale,
+        theme: state.theme,
+        title:
+          reportLocale === 'zh-CN'
+            ? `riglint 轨迹报告 — ${state.tracePreset}`
+            : `riglint Trace Report — ${state.tracePreset}`,
+        generatedAt: null,
+      });
+
+      state.lastTraceReport = report;
+      state.lastTraceHtml = html;
+
+      const findings = report.runtime.findings;
+      const errors = findings.filter((item) => item.severity === 'error').length;
+      const warnings = findings.filter((item) => item.severity === 'warn').length;
+      const infos = findings.filter((item) => item.severity === 'info').length;
+      const meta = report.runtime.traceMeta;
+
+      traceMetricFindings.textContent = formatInt(findings.length);
+      traceMetricSeverity.textContent = `${formatInt(errors)} errors · ${formatInt(warnings)} warnings · ${formatInt(infos)} info`;
+      traceMetricSessions.textContent = formatInt(meta.totalSessions);
+      traceMetricCoverage.textContent = `${formatInt(meta.completeSessions)} complete · ${formatInt(meta.incompleteSessions)} incomplete`;
+      traceMetricBaseline.textContent = meta.baselineStatus;
+      traceMetricFingerprint.textContent = `fingerprint ${meta.baselineFingerprint.slice(0, 12)}`;
+      traceMetricEvents.textContent = formatInt(report.runtime.eventCounts.total);
+      traceMetricDropped.textContent = `${formatInt(report.runtime.droppedEvents.total)} dropped · ${formatInt(meta.physicalLines)} lines`;
+
+      renderRuntimeFindings(report);
+      traceIframe.srcdoc = html;
+      updateTraceEditorStats();
+
+      const elapsed = (performance.now() - started).toFixed(1);
+      statusEl.textContent = `Trace analyzed locally in ${elapsed} ms`;
+    } catch (error) {
+      state.lastTraceReport = null;
+      state.lastTraceHtml = '';
+      traceIframe.srcdoc = '';
+      traceMetricFindings.textContent = '—';
+      traceMetricSeverity.textContent = 'Trace analysis failed';
+      traceFindingsListEl.replaceChildren();
+      traceErrorEl.textContent = error instanceof Error ? error.message : 'Unable to analyze runtime trace.';
+      statusEl.textContent = 'Trace analysis failed';
+    }
   }
 
   let debounceTimer: number | null = null;
@@ -427,6 +606,18 @@ function initPlayground(): void {
     }, 150);
   }
 
+  let traceDebounceTimer: number | null = null;
+  function scheduleTraceRecompute(): void {
+    statusEl.textContent = 'Analyzing trace...';
+    if (traceDebounceTimer !== null) {
+      window.clearTimeout(traceDebounceTimer);
+    }
+    traceDebounceTimer = window.setTimeout(() => {
+      traceDebounceTimer = null;
+      recomputeTrace();
+    }, 150);
+  }
+
   function switchPreset(preset: PresetName): void {
     state.preset = preset;
     state.baseInventory = getPresetInventory(preset);
@@ -438,7 +629,39 @@ function initPlayground(): void {
     document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.preset === preset);
     });
+    regenerateTraceSample();
     recompute();
+  }
+
+  function switchTracePreset(preset: TracePresetName): void {
+    state.tracePreset = preset;
+    document.querySelectorAll<HTMLButtonElement>('[data-trace-preset]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.tracePreset === preset);
+    });
+    regenerateTraceSample();
+    recomputeTrace();
+  }
+
+  function switchMode(mode: PlaygroundMode): void {
+    if (state.mode === mode) return;
+    state.mode = mode;
+    document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
+      const active = btn.dataset.mode === mode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    staticMetrics.hidden = mode !== 'static';
+    runtimeMetrics.hidden = mode !== 'trace';
+    staticWorkspace.hidden = mode !== 'static';
+    runtimeWorkspace.hidden = mode !== 'trace';
+    staticPresets.hidden = mode !== 'static';
+    tracePresets.hidden = mode !== 'trace';
+    if (mode === 'trace') {
+      ensureTraceSampleCurrent();
+      recomputeTrace();
+    } else {
+      recompute();
+    }
   }
 
   function switchTab(tab: TabKey): void {
@@ -462,7 +685,20 @@ function initPlayground(): void {
         other.classList.toggle('is-active', active);
         other.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
-      recompute();
+      if (state.mode === 'trace') {
+        recomputeTrace();
+      } else {
+        recompute();
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.mode;
+      if (mode === 'static' || mode === 'trace') {
+        switchMode(mode);
+      }
     });
   });
 
@@ -470,6 +706,13 @@ function initPlayground(): void {
     btn.addEventListener('click', () => {
       const preset = btn.dataset.preset as PresetName | undefined;
       if (preset) switchPreset(preset);
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-trace-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.tracePreset as TracePresetName | undefined;
+      if (preset) switchTracePreset(preset);
     });
   });
 
@@ -486,33 +729,60 @@ function initPlayground(): void {
     scheduleRecompute();
   });
 
+  traceEditor.addEventListener('input', () => {
+    state.traceText = traceEditor.value;
+    updateTraceEditorStats();
+    scheduleTraceRecompute();
+  });
+
+  btnResetTrace.addEventListener('click', () => {
+    regenerateTraceSample();
+    recomputeTrace();
+  });
+
   btnTheme.addEventListener('click', () => {
     state.theme = state.theme === 'light' ? 'dark' : 'light';
     document.documentElement.dataset.theme = state.theme;
     btnTheme.textContent = state.theme === 'light' ? 'Dark mode' : 'Light mode';
-    recompute();
+    if (state.mode === 'trace') {
+      recomputeTrace();
+    } else {
+      recompute();
+    }
   });
 
-  btnDownload.addEventListener('click', () => {
-    if (!state.lastHtml) return;
-    const blob = new Blob([state.lastHtml], { type: 'text/html;charset=utf-8' });
+  function downloadHtml(html: string, filename: string): void {
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `riglint-${state.preset}.html`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    statusEl.textContent = `Downloaded riglint-${state.preset}.html`;
+    statusEl.textContent = `Downloaded ${filename}`;
+  }
+
+  btnDownload.addEventListener('click', () => {
+    if (state.mode === 'trace') {
+      if (!state.lastTraceHtml) return;
+      downloadHtml(state.lastTraceHtml, `riglint-trace-${state.tracePreset}.html`);
+      return;
+    }
+    if (!state.lastHtml) return;
+    downloadHtml(state.lastHtml, `riglint-${state.preset}.html`);
   });
 
   btnCopyJson.addEventListener('click', async () => {
-    if (!state.lastReport) return;
-    const jsonText = JSON.stringify(state.lastReport, null, 2);
+    const report = state.mode === 'trace' ? state.lastTraceReport : state.lastReport;
+    if (!report) return;
+    const jsonText = JSON.stringify(report, null, 2);
     try {
       await navigator.clipboard.writeText(jsonText);
-      statusEl.textContent = 'Copied redacted JSON report';
+      statusEl.textContent = state.mode === 'trace'
+        ? 'Copied redacted trace JSON report'
+        : 'Copied redacted JSON report';
     } catch {
       statusEl.textContent = 'Clipboard unavailable in this browser context';
     }
@@ -520,6 +790,7 @@ function initPlayground(): void {
 
   editor.value = state.files[state.activeTab];
   updateEditorStats();
+  regenerateTraceSample();
   recompute();
 }
 

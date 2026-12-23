@@ -5,9 +5,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](./package.json)
 
-**Zero-dependency, 100% local, strictly read-only static auditor for AI coding agent rigs.**
+**Zero-dependency, 100% local static and runtime auditor for AI coding agent rigs.**
 
 Measure hidden **Context Tax**, catch EN+CJK **Skill trigger collisions**, surface **rule contradictions**, eliminate **dead references**, and detect **cross-agent drift** across `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `GEMINI.md`, Windsurf, Pi, OpenCode, Copilot, MCP configs, and multi-agent `SKILL.md` directories.
+
+Audit real agent sessions with `riglint trace`, `riglint mcp-proxy`, Claude Code hooks, and Codex exec streams, watch growing traces with `riglint trace-watch`, and run explicit MCP handshake or Skill metadata probes. Runtime evidence stays allowlisted, hashed, and redacted.
 
 **[Try the Live Browser Playground →](https://tony-sha.github.io/riglint/)** *(100% client-side, zero backend, zero uploads)* · **[中文文档](./README.zh-CN.md)**
 
@@ -60,6 +62,21 @@ Each pillar starts at **25 points** (floored at `0`). `info` findings incur `0` 
 
 ---
 
+## 6 Runtime Rules (Trace Analysis)
+
+Runtime trace analysis compares observed agent events with the same static baseline and adds six rules alongside the 18 static rules. SARIF reports include all 24.
+
+| Rule | What It Catches |
+| --- | --- |
+| `RL-RUN-01` | Runtime events referencing instructions, skills, or MCP servers absent from the static baseline. |
+| `RL-RUN-02` | Two distinct canonical skill groups with a static collision pair activated in the same turn. |
+| `RL-RUN-03` | MCP server startup failure or tool-call failure. |
+| `RL-RUN-04` | MCP startup or tool-call latency reaching the configured warning or error threshold. |
+| `RL-RUN-05` | Enabled MCP servers with no start or call events across complete matched sessions. |
+| `RL-RUN-06` | Runtime startup tokens deviating from the static context-tax estimate beyond configured thresholds. |
+
+---
+
 ## CLI Usage
 
 ```bash
@@ -89,15 +106,17 @@ Common flags:
 - `--json` / `--markdown` / `--sarif` — emit redacted output to stdout
 - `--html <path>` / `--json-out <path>` / `--sarif-out <path>` — write redacted report files
 - `--deterministic` — omit wall-clock timestamps for byte-identical artifacts
-- `--no-redact` — disable redaction for **local terminal display only** (hard-rejected with exit code `1` on `--html`, `--markdown`, `--sarif`, `--json`, `--json-out`, `--sarif-out`, `mcp`, and every Phase 2–3 command)
+- `--no-redact` — disable redaction for **local terminal display only** (hard-rejected with exit code `1` on `--html`, `--markdown`, `--sarif`, `--json`, `--json-out`, `--sarif-out`, `mcp`, and every runtime trace, adapter, watch, or probe command)
 
 Exit codes: `0` pass · `1` usage/security/runtime error · `2` strict gate failure.
 
 ---
 
-## Runtime Trace Analysis (Phase 1)
+## Runtime Trace Analysis
 
-`riglint trace` audits an explicit agent trace JSONL file against the same static baseline used by `riglint scan`. The static 18 rules are unchanged; the trace adds six dynamic rules `RL-RUN-01` .. `RL-RUN-06` (unknown references, startup token drift, MCP runtime failures, session coverage, unused enabled MCP servers, and session structure). Trace output is always redacted — `--no-redact` is hard-rejected.
+`riglint trace` audits an explicit agent trace JSONL file against the same static baseline used by `riglint scan`. The static 18 rules are unchanged; the trace adds the six runtime rules above. Trace output is always redacted — `--no-redact` is hard-rejected.
+
+The [browser Playground](https://tony-sha.github.io/riglint/) includes editable synthetic runtime trace presets with live HTML report previews.
 
 ```bash
 riglint trace run.jsonl                 # Terminal report (redacted)
@@ -114,9 +133,9 @@ See [`skills/riglint/references/runtime-trace-protocol.md`](skills/riglint/refer
 
 ---
 
-## Real Adapters, Live Watch & Active Probes (Phases 2–3)
+## Real Adapters, Live Watch & Active Probes
 
-Phases 2–3 add explicit producers and consumers for the same trace protocol, without changing the 18 static rules or the six runtime rules:
+Capture traces directly from real agent sessions without changing the 18 static rules or the six runtime rules:
 
 ```bash
 # Capture a deterministic baseline manifest (or atomically write it with --out)
@@ -140,7 +159,7 @@ riglint probe skill demo-skill . --json
 ```
 
 - **Exit codes**: `0` success; `1` fixed-code failure with stderr `riglint: <CODE>` and no paths, raw tokens, commands, URLs, or tool content. `trace-watch` exits `0` on `--once`, `--max-updates`, or signal cancellation.
-- **Privacy**: traces and probe summaries contain only hashed 12-hex IDs, counts, fixed enums, and clamped durations. All new commands reject `--no-redact`. The trace writer refuses to append to corrupt or half-written traces.
+- **Privacy**: traces and probe summaries contain only hashed 12-hex IDs, counts, fixed enums, and clamped durations. All runtime trace, adapter, watch, and probe commands reject `--no-redact`. The trace writer refuses to append to corrupt or half-written traces.
 - **Safety & disclosures**: `mcp-proxy` forwards the child server's stderr byte-for-byte (not recorded in the trace). `probe mcp` launches the configured local MCP server and only skips `tools/call`; the server process itself may access the network. The probe's `configHash` binds `command`/`args`/URL origin+path but not `env`/`cwd`, so post-scan edits to only `env`/`cwd` are not detected. `trace-watch` scans the static baseline once and does not refresh it until restarted. Codex JSONL replay without duration fields yields near-zero durations. `probe skill` reads only in-memory metadata and never executes scripts.
 
 See [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters.md) for hook configuration, proxy wrappers, pipeline examples, error codes, and the full privacy disclosures.
@@ -161,6 +180,8 @@ See [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters
   with:
     sarif_file: riglint.sarif
 ```
+
+`riglint trace <trace.jsonl> --sarif` emits the same SARIF 2.1.0 schema for all 24 static and runtime rules.
 
 ---
 

@@ -5,9 +5,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](./package.json)
 
-**零依赖、100% 本地、严格只读的 AI 编程 Agent 配置静态审计工具。**
+**零依赖、100% 本地运行的 AI 编程 Agent 配置与运行时轨迹审计工具。**
 
 量化隐藏的 **Context Tax（上下文税）**，检测中英文 **Skill 触发冲突**，发现**规则自相矛盾**，清理**失效引用**，并识别跨 Agent 的**配置漂移**。支持 `CLAUDE.md`、`AGENTS.md`、`.cursorrules`、`GEMINI.md`、Windsurf、Pi、OpenCode、Copilot、MCP 配置及多 Agent `SKILL.md` 目录。
+
+通过 `riglint trace`、`riglint mcp-proxy`、Claude Code hooks 与 Codex exec 流审计真实 Agent 会话，使用 `riglint trace-watch` 持续监听增长中的轨迹，并可显式执行 MCP 握手与 Skill 元数据探针。所有运行证据均保持白名单、哈希与脱敏。
 
 **[在线浏览器 Playground →](https://tony-sha.github.io/riglint/)** *（纯前端运行，零后端，零数据上传）* · **[English README](./README.md)**
 
@@ -60,6 +62,21 @@ riglint 生成单文件、严格 CSP 锁定的 HTML 报告，内置 3 张纯 SVG
 
 ---
 
+## 6 条运行时规则（轨迹分析）
+
+运行时轨迹分析将观测到的 Agent 事件与同一份静态基线对照，在 18 条静态规则之外增加 6 条规则。SARIF 报告包含全部 24 条规则。
+
+| 规则 | 检测内容 |
+| --- | --- |
+| `RL-RUN-01` | 运行时事件引用了静态基线中不存在的指令、技能或 MCP 服务。 |
+| `RL-RUN-02` | 两个具有静态冲突关系的不同规范技能组在同一轮次内同时激活。 |
+| `RL-RUN-03` | MCP 服务启动失败或工具调用失败。 |
+| `RL-RUN-04` | MCP 启动或工具调用耗时达到配置的警告或错误阈值。 |
+| `RL-RUN-05` | 已启用的 MCP 服务在所有完整匹配会话中均无启动或调用事件。 |
+| `RL-RUN-06` | 运行时启动 token 偏离静态上下文税估算，超过配置阈值。 |
+
+---
+
 ## CLI 常用命令
 
 ```bash
@@ -81,15 +98,17 @@ riglint probe skill <skill-name> [dir]  # 显式读取 Skill 元数据探针（�
 
 常用参数：`--project-only` / `--no-global`、`--global-only`、`--strict`、`--min-score <0-100>`、`--max-startup-tokens <n>`、`--json`、`--markdown`、`--sarif`、`--html <path>`、`--json-out <path>`、`--sarif-out <path>`、`--plan`、`--deterministic`、`--no-color`。
 
-安全不变量：`--no-redact` 仅允许本地终端查看；只要与 `--html`、`--markdown`、`--sarif`、`--json`、`--json-out`、`--sarif-out`、`mcp` 或任一阶段二/三新命令组合，CLI 会立即以退出码 `1` 硬拒绝。
+安全不变量：`--no-redact` 仅允许本地终端查看；只要与 `--html`、`--markdown`、`--sarif`、`--json`、`--json-out`、`--sarif-out`、`mcp` 或任一轨迹、适配器、watch 或探针命令组合，CLI 会立即以退出码 `1` 硬拒绝。
 
 退出码：`0` 通过 · `1` 参数/安全/运行错误 · `2` 严格模式失败（存在 `error` 或总分低于 `--min-score`）。
 
 ---
 
-## 运行时轨迹分析（第一阶段）
+## 运行时轨迹分析
 
-`riglint trace` 将显式的 Agent 轨迹 JSONL 文件与 `riglint scan` 使用的同一份静态基线对照审计。静态 18 条规则保持不变；轨迹侧新增 6 条动态规则 `RL-RUN-01` .. `RL-RUN-06`（未知引用、启动 token 漂移、MCP 运行时失败、会话覆盖、已启用但未使用的 MCP 服务、会话结构）。轨迹输出始终脱敏，`--no-redact` 在所有形式下硬拒绝。
+`riglint trace` 将显式的 Agent 轨迹 JSONL 文件与 `riglint scan` 使用的同一份静态基线对照审计。静态 18 条规则保持不变；轨迹侧增加上表 6 条运行时规则。轨迹输出始终脱敏，`--no-redact` 在所有形式下硬拒绝。
+
+[在线浏览器 Playground](https://tony-sha.github.io/riglint/) 提供可编辑的合成运行时轨迹示例与实时 HTML 报告预览。
 
 ```bash
 riglint trace run.jsonl                 # 终端报告（已脱敏）
@@ -106,9 +125,9 @@ riglint trace run.jsonl /path/to/project --project-only --lang zh-CN
 
 ---
 
-## 真实适配器、实时 Watch 与主动探针（阶段二/三）
+## 真实适配器、实时 Watch 与主动探针
 
-阶段二/三为同一套轨迹协议新增显式采集器与消费器，不改变 18 条静态规则和 6 条动态规则：
+直接从真实 Agent 会话采集轨迹，同时保持 18 条静态规则与 6 条运行时规则不变：
 
 ```bash
 # 输出确定性基线 manifest（使用 --out 时原子写入）
@@ -132,7 +151,7 @@ riglint probe skill demo-skill . --json
 ```
 
 - **退出码**：成功为 `0`；固定错误码失败为 `1`，stderr 仅输出 `riglint: <CODE>`，不包含路径、原始参数、命令、URL 或工具内容。`trace-watch` 在 `--once`、达到 `--max-updates` 或被信号中断时退出 `0`。
-- **隐私**：轨迹与探针摘要只包含哈希后的 12 位十六进制 ID、计数、固定枚举与限幅耗时。所有新命令均拒绝 `--no-redact`。轨迹写入器拒绝对损坏或半行轨迹追加。
+- **隐私**：轨迹与探针摘要只包含哈希后的 12 位十六进制 ID、计数、固定枚举与限幅耗时。所有轨迹、适配器、watch 与探针命令均拒绝 `--no-redact`。轨迹写入器拒绝对损坏或半行轨迹追加。
 - **安全披露**：`mcp-proxy` 将子进程 stderr 原样转发（不写入轨迹）。`probe mcp` 会启动配置的本地 MCP 命令并仅跳过 `tools/call`，服务端进程自身可能访问网络。探针的 `configHash` 只绑定 `command`/`args`/URL 的 origin+path，不覆盖 `env`/`cwd`，因此扫描后仅修改这两项不会被发现。`trace-watch` 的静态基线只在启动时扫描一次，运行期间不刷新，需重启刷新。无 duration 字段的 Codex JSONL 回放耗时近似为 0。`probe skill` 只读取内存中的元数据，绝不执行脚本。
 
 Claude Code hooks 配置、代理包装、管道示例、错误码与完整隐私披露见 [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters.md)。
