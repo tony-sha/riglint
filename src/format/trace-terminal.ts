@@ -96,11 +96,20 @@ export function formatTraceTerminalReport(
   // ---- Static baseline summary -------------------------------------------
   lines.push(bold(L.baselineHeading));
   const scoreVal = Math.round(Math.max(0, Math.min(100, b.score.total)));
+  const scanIncomplete =
+    b.scanMeta.scanTruncated === true ||
+    b.score.lowerBound === true ||
+    b.score.incomplete === true ||
+    b.summary.uniqueSkillsLowerBound === true ||
+    b.summary.uniqueSkillsIncomplete === true;
+  const scoreLabel = scanIncomplete
+    ? `${scoreVal}/100 (${clean(b.score.grade)}) · ${L.incompleteScanLowerBound}`
+    : `${scoreVal}/100 (${clean(b.score.grade)})`;
   lines.push(
-    `  ${L.score}: ${bold(`${scoreVal}/100 (${clean(b.score.grade)})`)}   ${L.errors}: ${b.summary.errors}   ${L.warnings}: ${b.summary.warnings}   ${L.infos}: ${b.summary.infos}   ${L.collisions}: ${b.collisions.length}`,
+    `  ${L.score}: ${bold(scoreLabel)}   ${L.errors}: ${b.summary.errors}   ${L.warnings}: ${b.summary.warnings}   ${L.infos}: ${b.summary.infos}   ${L.collisions}: ${b.collisions.length}`,
   );
   lines.push(
-    `  ${L.contextTax}: ${formatInt(b.contextTax.totalEstimatedStartupTokens)} tok   ${L.instructions}: ${b.summary.instructionFiles}   ${L.skills}: ${b.summary.skills}   ${L.mcpServers}: ${b.summary.mcpServers}`,
+    `  ${L.contextTax}: ${formatInt(b.contextTax.totalEstimatedStartupTokens)} tok   ${L.instructions}: ${b.summary.instructionFiles}   ${L.skills}: ${b.summary.skills}${scanIncomplete ? ` (${L.incompleteScanLowerBound})` : ''}   ${L.mcpServers}: ${b.summary.mcpServers}`,
   );
 
   // ---- Runtime overview ----------------------------------------------------

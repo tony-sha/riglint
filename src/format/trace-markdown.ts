@@ -103,8 +103,14 @@ export function formatTraceMarkdownReport(
   // ---- Static baseline -----------------------------------------------------
   out.push(`## ${L.baselineHeading}`);
   out.push('');
+  const scanIncomplete =
+    b.scanMeta.scanTruncated === true ||
+    b.score.lowerBound === true ||
+    b.score.incomplete === true ||
+    b.summary.uniqueSkillsLowerBound === true ||
+    b.summary.uniqueSkillsIncomplete === true;
   out.push(
-    `- **${L.score}:** ${Math.round(b.score.total)}/100 (${escMdText(b.score.grade)})`,
+    `- **${L.score}:** ${Math.round(b.score.total)}/100 (${escMdText(b.score.grade)})${scanIncomplete ? ` · ${escMdText(L.incompleteScanLowerBound)}` : ''}`,
   );
   out.push(
     `- **${L.errors}/${L.warnings}/${L.infos}:** ${b.summary.errors} / ${b.summary.warnings} / ${b.summary.infos}`,
@@ -113,7 +119,7 @@ export function formatTraceMarkdownReport(
     `- **${L.collisions}:** ${b.collisions.length} · **${L.contextTax}:** ${formatInt(b.contextTax.totalEstimatedStartupTokens)} tok`,
   );
   out.push(
-    `- **${L.instructions}/${L.skills}/${L.mcpServers}:** ${b.summary.instructionFiles} / ${b.summary.skills} / ${b.summary.mcpServers}`,
+    `- **${L.instructions}/${L.skills}/${L.mcpServers}:** ${b.summary.instructionFiles} / ${b.summary.skills}${scanIncomplete ? ` (${escMdText(L.incompleteScanLowerBound)})` : ''} / ${b.summary.mcpServers}`,
   );
   out.push('');
 

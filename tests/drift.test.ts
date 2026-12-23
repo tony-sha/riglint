@@ -124,7 +124,11 @@ describe('Skills & Drift analyzer (RL-SKL-01..04, RL-DRF-01..03)', () => {
 
     const skl03 = findings.filter((f) => f.ruleId === 'RL-SKL-03');
     expect(skl03).toHaveLength(1);
-    expect(skl03[0].evidence).toContain('references/unused.md');
+    expect(
+      skl03[0].locations.some((loc) => loc.path.endsWith('/references/unused.md')),
+    ).toBe(true);
+    expect(skl03[0].message).not.toContain('references/unused.md');
+    expect(skl03[0].evidence).toBe('unreferenced (1)');
 
     const skl04 = findings.filter((f) => f.ruleId === 'RL-SKL-04');
     expect(skl04).toHaveLength(1);

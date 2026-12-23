@@ -111,6 +111,13 @@ export function formatSarifReport(
     if (f.evidence !== undefined && f.evidence.length > 0) {
       properties.evidence = stripControlChars(f.evidence);
     }
+    if (f.aggregation !== undefined) {
+      properties.aggregation = {
+        total: f.aggregation.total,
+        samples: f.aggregation.samples.map(stripControlChars),
+        omitted: f.aggregation.omitted,
+      };
+    }
 
     return {
       ruleId: f.ruleId,
@@ -124,6 +131,30 @@ export function formatSarifReport(
       properties,
     };
   });
+
+  const scanIncomplete =
+    safeReport.scanMeta.scanTruncated === true ||
+    safeReport.score.lowerBound === true ||
+    safeReport.score.incomplete === true;
+  const uniqueIncomplete =
+    scanIncomplete ||
+    safeReport.summary.uniqueSkillsLowerBound === true ||
+    safeReport.summary.uniqueSkillsIncomplete === true;
+  const runProperties: Record<string, unknown> = {
+    redacted: safeReport.redacted,
+    mode: safeReport.mode,
+    score: safeReport.score.total,
+    grade: safeReport.score.grade,
+  };
+  if (scanIncomplete) {
+    runProperties.incompleteScan = true;
+    runProperties.scoreLowerBound = true;
+    runProperties.scoreIncomplete = true;
+  }
+  if (uniqueIncomplete) {
+    runProperties.uniqueSkillsLowerBound = true;
+    runProperties.uniqueSkillsIncomplete = true;
+  }
 
   const sarif = {
     $schema: SARIF_SCHEMA,
@@ -139,12 +170,7 @@ export function formatSarifReport(
           },
         },
         results,
-        properties: {
-          redacted: safeReport.redacted,
-          mode: safeReport.mode,
-          score: safeReport.score.total,
-          grade: safeReport.score.grade,
-        },
+        properties: runProperties,
       },
     ],
   };

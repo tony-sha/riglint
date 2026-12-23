@@ -332,6 +332,16 @@ export function compactToolPayload(
   if (work.score !== undefined) fallback.score = work.score;
   if (work.summary !== undefined) fallback.summary = work.summary;
   if (work.contextTax !== undefined) fallback.contextTax = work.contextTax;
+  if (work.scanMeta !== undefined) fallback.scanMeta = work.scanMeta;
+  for (const key of [
+    'incompleteScan',
+    'scoreLowerBound',
+    'scoreIncomplete',
+    'uniqueSkillsLowerBound',
+    'uniqueSkillsIncomplete',
+  ]) {
+    if (work[key] !== undefined) fallback[key] = work[key];
+  }
   return JSON.stringify(fallback);
 }
 
@@ -469,6 +479,15 @@ function compactTraceEnvelope(
     baseline: fallbackBaseline,
     runtime: fallbackRuntime,
   };
+  for (const key of [
+    'incompleteScan',
+    'scoreLowerBound',
+    'scoreIncomplete',
+    'uniqueSkillsLowerBound',
+    'uniqueSkillsIncomplete',
+  ]) {
+    if (payload[key] !== undefined) fallback[key] = payload[key];
+  }
   return JSON.stringify(fallback);
 }
 
@@ -692,6 +711,7 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
         switch (name) {
           case 'riglint_audit': {
             const { report } = runAudit(args);
+            const scanTruncated = report.scanMeta.scanTruncated === true;
             return okJsonResult({
               schemaVersion: report.schemaVersion,
               toolVersion: report.toolVersion,
@@ -706,19 +726,38 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
               driftMatrix: report.driftMatrix,
               dietPlan: report.dietPlan,
               scanMeta: report.scanMeta,
+              ...(scanTruncated
+                ? {
+                    incompleteScan: true,
+                    scoreLowerBound: true,
+                    scoreIncomplete: true,
+                    uniqueSkillsLowerBound: true,
+                    uniqueSkillsIncomplete: true,
+                  }
+                : {}),
             });
           }
 
           case 'riglint_context_tax': {
             const { report } = runAudit(args);
             const taxFindings = report.findings.filter((f) => f.pillar === 'context-budget');
+            const scanTruncated = report.scanMeta.scanTruncated === true;
             return okJsonResult({
               redacted: report.redacted,
               locale: report.locale,
               score: report.score.pillars['context-budget'],
+              overallScore: report.score,
               contextTax: report.contextTax,
               findings: taxFindings,
               dietPlan: report.dietPlan,
+              scanMeta: report.scanMeta,
+              ...(scanTruncated
+                ? {
+                    incompleteScan: true,
+                    scoreLowerBound: true,
+                    scoreIncomplete: true,
+                  }
+                : {}),
             });
           }
 
@@ -727,14 +766,26 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
             const triggerFindings = report.findings.filter(
               (f) => f.pillar === 'trigger-clarity' || f.ruleId.startsWith('RL-DRF-'),
             );
+            const scanTruncated = report.scanMeta.scanTruncated === true;
             return okJsonResult({
               redacted: report.redacted,
               locale: report.locale,
               skills: report.summary.skills,
               uniqueSkills: report.summary.uniqueSkills,
+              score: report.score,
               collisions: report.collisions,
               driftMatrix: report.driftMatrix,
               findings: triggerFindings,
+              scanMeta: report.scanMeta,
+              ...(scanTruncated
+                ? {
+                    incompleteScan: true,
+                    scoreLowerBound: true,
+                    scoreIncomplete: true,
+                    uniqueSkillsLowerBound: true,
+                    uniqueSkillsIncomplete: true,
+                  }
+                : {}),
             });
           }
 

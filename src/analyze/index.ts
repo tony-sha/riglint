@@ -52,6 +52,15 @@ function normalizeFinding(finding: Finding): Finding {
   if (finding.evidence !== undefined) {
     normalized.evidence = clip(finding.evidence, MAX_EVIDENCE_LEN);
   }
+  if (finding.aggregation !== undefined) {
+    // Keep structured sample paths consistent with locations[].path (full
+    // relative paths); display layers truncate long paths by width.
+    normalized.aggregation = {
+      total: finding.aggregation.total,
+      samples: [...finding.aggregation.samples],
+      omitted: finding.aggregation.omitted,
+    };
+  }
   return normalized;
 }
 
@@ -89,7 +98,12 @@ export function auditInventory(inventory: RigInventory, options?: AuditOptions):
     ].map(normalizeFinding),
   );
 
+  const scanTruncated = inventory.scanTruncated === true;
   const score = computeScore(findings);
+  if (scanTruncated) {
+    score.lowerBound = true;
+    score.incomplete = true;
+  }
   const dietPlan = buildDietPlan(findings);
 
   const uniqueSkills = new Set(
@@ -116,6 +130,9 @@ export function auditInventory(inventory: RigInventory, options?: AuditOptions):
       instructionFiles: inventory.instructions.length,
       skills: inventory.skills.length,
       uniqueSkills,
+      ...(scanTruncated
+        ? { uniqueSkillsLowerBound: true, uniqueSkillsIncomplete: true }
+        : {}),
       mcpServers: inventory.mcpServers.length,
       enabledMcpServers: taxResult.contextTax.enabledMcpCount,
       errors,
@@ -129,7 +146,7 @@ export function auditInventory(inventory: RigInventory, options?: AuditOptions):
     driftMatrix: driftResult.driftMatrix,
     dietPlan,
     scanMeta: {
-      scanTruncated: inventory.scanTruncated,
+      scanTruncated,
       skippedSymlinkEscapes: inventory.skippedSymlinkEscapes,
       skippedTooLarge: [...inventory.skippedTooLarge].sort(cmpStr),
     },

@@ -462,4 +462,58 @@ describe('scanRig multi-agent discovery', () => {
     expect(manyInv.scanTruncated).toBe(true);
     expect(manyInv.existingRelPaths.length).toBeLessThanOrEqual(MAX_PROJECT_FILES);
   }, 20000);
+
+  it('does not let nested dependency or build artifacts consume project scan caps', () => {
+    const fakeHome = makeTempDir('riglint-home-nested-ignore-');
+    const proj = makeTempDir('riglint-nested-ignore-');
+    writeFile(proj, 'CLAUDE.md', '# Project\n');
+    writeFile(proj, 'apps/web/src/index.ts', 'export {};\n');
+    const count = MAX_PROJECT_FILES + 5;
+    for (let i = 0; i < count; i++) {
+      writeFile(proj, `apps/web/node_modules/pkg/f-${String(i).padStart(4, '0')}.js`, 'x');
+    }
+    writeFile(proj, 'apps/api/dist/a/b/c/d/e/f/g/leaf.js', 'x');
+    writeFile(proj, 'packages/lib/build/a/b/c/d/e/f/g/leaf.js', 'x');
+    const inv = scanRig({ projectRoot: proj, includeGlobal: false, homeDir: fakeHome });
+    expect(inv.scanTruncated).toBe(false);
+    expect(inv.existingRelPaths).toContain('apps/web/src/index.ts');
+    expect(inv.existingRelPaths.some((p) => p.includes('node_modules'))).toBe(false);
+    expect(inv.existingRelPaths.some((p) => p.includes('/dist'))).toBe(false);
+    expect(inv.existingRelPaths.some((p) => p.includes('/build'))).toBe(false);
+  }, 20000);
+
+  it('does not let root dependency or build artifacts consume project scan caps', () => {
+    const fakeHome = makeTempDir('riglint-home-root-ignore-');
+    const proj = makeTempDir('riglint-root-ignore-');
+    writeFile(proj, 'CLAUDE.md', '# Project\n');
+    const count = MAX_PROJECT_FILES + 5;
+    for (let i = 0; i < count; i++) {
+      writeFile(proj, `node_modules/pkg/f-${String(i).padStart(4, '0')}.js`, 'x');
+    }
+    writeFile(proj, 'dist/a/b/c/d/e/f/g/leaf.js', 'x');
+    const inv = scanRig({ projectRoot: proj, includeGlobal: false, homeDir: fakeHome });
+    expect(inv.scanTruncated).toBe(false);
+    expect(inv.existingRelPaths.some((p) => p.startsWith('node_modules'))).toBe(false);
+    expect(inv.existingRelPaths.some((p) => p.startsWith('dist'))).toBe(false);
+  }, 20000);
+
+  it('retains project docs/references build directories while ignoring nested artifacts', () => {
+    const fakeHome = makeTempDir('riglint-home-docs-context-');
+    const proj = makeTempDir('riglint-docs-context-');
+    writeFile(proj, 'CLAUDE.md', '# Project\n');
+    writeFile(proj, 'docs/build/guide.md', '# Build\n');
+    writeFile(proj, 'docs/dist/guide.md', '# Dist\n');
+    writeFile(proj, 'references/build/ref.md', '# Ref\n');
+    writeFile(proj, 'packages/lib/build/doc.md', '# Artifact\n');
+    writeFile(proj, 'apps/api/dist/out.js', 'x');
+    writeFile(proj, 'apps/web/node_modules/pkg/index.js', 'x');
+    const inv = scanRig({ projectRoot: proj, includeGlobal: false, homeDir: fakeHome });
+    expect(inv.scanTruncated).toBe(false);
+    expect(inv.existingRelPaths).toContain('docs/build/guide.md');
+    expect(inv.existingRelPaths).toContain('docs/dist/guide.md');
+    expect(inv.existingRelPaths).toContain('references/build/ref.md');
+    expect(inv.existingRelPaths).not.toContain('packages/lib/build/doc.md');
+    expect(inv.existingRelPaths).not.toContain('apps/api/dist/out.js');
+    expect(inv.existingRelPaths.some((p) => p.includes('node_modules'))).toBe(false);
+  });
 });

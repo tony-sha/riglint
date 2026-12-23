@@ -158,6 +158,8 @@ describe('redactReport preserves hashes, IDs, and numeric metrics', () => {
         uniqueSkills: 1,
         mcpServers: 1,
         enabledMcpServers: 1,
+        uniqueSkillsLowerBound: true,
+        uniqueSkillsIncomplete: true,
         errors: 1,
         warnings: 0,
         infos: 0,
@@ -165,6 +167,8 @@ describe('redactReport preserves hashes, IDs, and numeric metrics', () => {
       score: {
         total: 82,
         grade: 'B',
+        lowerBound: true,
+        incomplete: true,
         pillars: {
           'context-budget': { score: 20, max: 25, deductions: 5 },
           'trigger-clarity': { score: 22, max: 25, deductions: 3 },
@@ -202,6 +206,11 @@ describe('redactReport preserves hashes, IDs, and numeric metrics', () => {
           suggestion: 'Remove from C:\\Users\\alice\\CLAUDE.md',
           estimatedStartupTokensSaved: 250,
           estimatedOnDemandTokensSaved: 0,
+          aggregation: {
+            total: 6,
+            samples: ['/Users/alice/repo/a.md', '/opt/customhome/repo/b.md'],
+            omitted: 4,
+          },
         },
       ],
       collisions: [
@@ -244,7 +253,7 @@ describe('redactReport preserves hashes, IDs, and numeric metrics', () => {
         },
       ],
       scanMeta: {
-        scanTruncated: false,
+        scanTruncated: true,
         skippedSymlinkEscapes: 1,
         skippedTooLarge: ['/Users/alice/huge.json'],
       },
@@ -275,6 +284,16 @@ describe('redactReport preserves hashes, IDs, and numeric metrics', () => {
     expect(redacted.driftMatrix[0].agents.claude?.hashShort).toBe(sha.slice(0, 12));
     expect(redacted.driftMatrix[0].agents.claude?.bytes).toBe(1024);
     expect(redacted.score).toEqual(report.score);
+    expect(redacted.score.lowerBound).toBe(true);
+    expect(redacted.score.incomplete).toBe(true);
+    expect(redacted.summary.uniqueSkillsLowerBound).toBe(true);
+    expect(redacted.summary.uniqueSkillsIncomplete).toBe(true);
+    expect(redacted.scanMeta.scanTruncated).toBe(true);
+    expect(redacted.findings[0].aggregation).toEqual({
+      total: 6,
+      samples: ['~/repo/a.md', '/opt/customhome/repo/b.md'],
+      omitted: 4,
+    });
     expect(redacted.contextTax).toEqual(report.contextTax);
     expect(redacted.scanMeta.skippedSymlinkEscapes).toBe(1);
   });
