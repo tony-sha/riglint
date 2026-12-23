@@ -1,7 +1,7 @@
 import type { RedactOptions } from '../types/options.js';
 import type { McpLaunchSpec } from '../types/adapters.js';
 import { stripControlChars } from '../utils/escape.js';
-import { redactText } from '../utils/redact.js';
+import { isSensitiveKeyName, redactText } from '../utils/redact.js';
 import type {
   McpProbeStderrClassification,
   McpProbeStdoutClassification,
@@ -177,6 +177,110 @@ const NUMERIC_VALUE_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
 const SENSITIVE_ENV_KEY_RE =
   /(?:secret|token|password|passwd|pwd|credential|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|authorization|auth)/i;
 
+const COMMON_FILE_EXTENSIONS = new Set([
+  'json',
+  'jsonl',
+  'jsonc',
+  'json5',
+  'js',
+  'mjs',
+  'cjs',
+  'jsx',
+  'ts',
+  'mts',
+  'cts',
+  'tsx',
+  'html',
+  'htm',
+  'xhtml',
+  'css',
+  'scss',
+  'sass',
+  'less',
+  'md',
+  'mdx',
+  'markdown',
+  'txt',
+  'rst',
+  'yaml',
+  'yml',
+  'toml',
+  'ini',
+  'cfg',
+  'conf',
+  'env',
+  'xml',
+  'xsl',
+  'xsd',
+  'svg',
+  'csv',
+  'tsv',
+  'sql',
+  'graphql',
+  'proto',
+  'vue',
+  'svelte',
+  'astro',
+  'sh',
+  'bash',
+  'zsh',
+  'ps1',
+  'bat',
+  'cmd',
+  'py',
+  'rb',
+  'go',
+  'rs',
+  'java',
+  'kt',
+  'kts',
+  'scala',
+  'swift',
+  'c',
+  'h',
+  'cpp',
+  'hpp',
+  'cs',
+  'php',
+  'lua',
+  'pl',
+  'r',
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'avif',
+  'ico',
+  'bmp',
+  'tiff',
+  'pdf',
+  'doc',
+  'docx',
+  'xls',
+  'xlsx',
+  'ppt',
+  'pptx',
+  'zip',
+  'tar',
+  'gz',
+  'tgz',
+  'bz2',
+  'xz',
+  '7z',
+  'rar',
+  'wasm',
+  'lock',
+  'log',
+  'map',
+  'bak',
+  'tmp',
+]);
+
+function isSensitiveEnvKey(key: string): boolean {
+  return SENSITIVE_ENV_KEY_RE.test(key) || isSensitiveKeyName(key);
+}
+
 function addRule(
   rules: LiteralRule[],
   value: string,
@@ -195,18 +299,21 @@ function addEnvRule(rules: LiteralRule[], key: string, rawValue: string): void {
   if (typeof rawValue !== 'string') return;
   const value = rawValue;
   if (value.trim() === '') return;
-  const sensitiveKey = SENSITIVE_ENV_KEY_RE.test(key);
+  const sensitiveKey = isSensitiveEnvKey(key);
   const trimmed = value.trim();
   if (!sensitiveKey) {
     if (trimmed.length < 4) return;
     if (COMMON_ENV_VALUES.has(trimmed.toLowerCase())) return;
     if (NUMERIC_VALUE_RE.test(trimmed)) return;
   }
-  const variants = new Set<string>([
-    value,
-    value.replace(/\r\n?/g, '\n'),
-    stripControlChars(value),
-  ]);
+  const normalized = value.replace(/\r\n?/g, '\n');
+  const variants = new Set<string>([value, normalized, stripControlChars(value)]);
+  if (sensitiveKey && normalized.includes('\n')) {
+    // Probe stdout capture is line-bounded: when a sensitive env value contains
+    // newlines, the first captured malformed line may contain only its prefix.
+    const firstLine = normalized.slice(0, normalized.indexOf('\n'));
+    if (firstLine.trim().length >= 4) variants.add(firstLine);
+  }
   for (const variant of variants) {
     addRule(rules, variant, '[REDACTED_ENV]', 'env', 1);
   }
@@ -230,7 +337,6 @@ function literalPattern(rule: LiteralRule): string {
     pattern += `(?![A-Za-z0-9_.\\\\/_-])`;
   } else if (endsWord) {
     pattern += `(?![A-Za-z0-9_])`;
-    if (rule.kind === 'env') pattern += `(?![ \\t]*[:=])`;
   }
   return pattern;
 }
@@ -240,7 +346,19 @@ function applyLiteralRules(text: string, rules: LiteralRule[]): string {
   let out = text;
   for (const rule of sorted) {
     const re = new RegExp(literalPattern(rule), 'g');
-    out = out.replace(re, rule.replacement);
+    if (rule.kind === 'env' && /[A-Za-z0-9_]$/.test(rule.value)) {
+      out = out.replace(re, (match: string, offset: number, whole: string) => {
+        const after = whole.slice(offset + match.length);
+        const before = whole.slice(0, offset);
+        const followedByDelimiter = /^[ \t]*[:=]/.test(after);
+        const precededByDelimiter = /[:=][ \t]*$/.test(before);
+        // Only skip an env value in key-name position (not after "=" or ":").
+        if (followedByDelimiter && !precededByDelimiter) return match;
+        return rule.replacement;
+      });
+    } else {
+      out = out.replace(re, rule.replacement);
+    }
   }
   return out;
 }
@@ -275,13 +393,25 @@ export function sanitizeStdoutPreview(params: StdoutPreviewSanitizeParams): {
     },
   );
 
-  // 1) Structured URL / KV / sensitive-token redaction before any launch
-  //    metadata replacement. Whole URLs (including schemes and userinfo) are
-  //    removed so later literal rules cannot expose user:pass@host.
+  // 1) Whole URLs (including schemes and userinfo) are removed before any
+  //    literal or generic replacement so later rules cannot expose
+  //    user:pass@host or have protocol text rewritten inside a URL.
+  text = text.replace(/\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'<>]+/g, '[REDACTED_URL]');
+
+  // 2) Sensitive env raw values are replaced as complete literals before the
+  //    generic redactor can stop at whitespace/punctuation and leave suffixes.
+  const sensitiveEnvRules: LiteralRule[] = [];
+  for (const [key, value] of Object.entries(spec.env)) {
+    if (isSensitiveEnvKey(key)) addEnvRule(sensitiveEnvRules, key, value);
+  }
+  text = applyLiteralRules(text, sensitiveEnvRules);
+
+  // 3) Structured URL / KV / sensitive-token redaction before any launch
+  //    metadata replacement.
   text = redactText(text, redactOptions);
   text = text.replace(/\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'<>]+/g, '[REDACTED_URL]');
 
-  // 2) Launch metadata literal replacement on whitespace-preserving text.
+  // 4) Launch metadata literal replacement on whitespace-preserving text.
   const rules: LiteralRule[] = [];
   addRule(rules, spec.command, '[REDACTED_COMMAND]', 'command', 2);
   addRule(rules, projectDir, '[REDACTED_PATH]', 'path', 2);
@@ -305,10 +435,16 @@ export function sanitizeStdoutPreview(params: StdoutPreviewSanitizeParams): {
 
   text = text.replace(/\b[A-Za-z]:[\\/][^\s"'<>|]+/g, '[REDACTED_PATH]');
   text = text.replace(/\\\\[^\s"'<>|]+/g, '[REDACTED_PATH]');
-  text = text.replace(/(^|[\s"'`(=:,;\[])(~[\\/][^\s"'<>)\]},;]+)/g, '$1[REDACTED_PATH]');
-  text = text.replace(/(^|[\s"'`(=:,;\[])(\/(?!\/)[^\s"'<>)\]},;]+)/g, '$1[REDACTED_PATH]');
   text = text.replace(
-    /(^|[\s"'`(=:,;\[])((?:\.{1,2}[\\/]|[A-Za-z_.~@+-][A-Za-z0-9_.~@+-]*[\\/])[^\s"'<>)\]},;]*)/g,
+    /(^|[\s"'`(=:,;\[])(~[\\/](?!")(?:(?!\\")[^\s"'<>)\]},;])+)/g,
+    '$1[REDACTED_PATH]',
+  );
+  text = text.replace(
+    /(^|[\s"'`(=:,;\[])(\/(?!\/)(?:(?!\\")[^\s"'<>)\]},;])+)/g,
+    '$1[REDACTED_PATH]',
+  );
+  text = text.replace(
+    /(^|[\s"'`(=:,;\[])((?:\.{1,2}[\\/](?!")|[A-Za-z_.~@+-][A-Za-z0-9_.~@+-]*[\\/](?!"))(?:(?!\\")[^\s"'<>)\]},;])*)/g,
     '$1[REDACTED_PATH]',
   );
 
@@ -323,20 +459,34 @@ export function sanitizeStdoutPreview(params: StdoutPreviewSanitizeParams): {
   text = text.replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, '[REDACTED_HOST]');
   text = text.replace(
     /(?<![A-Za-z0-9_-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}(?::\d{1,5})?(?![A-Za-z0-9_-])/g,
-    '[REDACTED_HOST]',
+    (host: string, offset: number, whole: string) => {
+      const hostname = host.replace(/:\d{1,5}$/, '');
+      const labels = hostname.split('.');
+      const extension = labels[labels.length - 1].toLowerCase();
+      const before = whole.slice(Math.max(0, offset - 48), offset);
+      const after = whole.slice(offset + host.length);
+      const hasPort = /:\d{1,5}$/.test(host);
+      const hostContext =
+        hasPort ||
+        /(?:\b(?:host|hostname|server|address|endpoint|origin|upstream|target|proxy)[ \t]*[:=][ \t]*)$/i.test(
+          before,
+        ) ||
+        /(?:\/\/|@)$/.test(before);
+      if (!hostContext) {
+        if (COMMON_FILE_EXTENSIONS.has(extension)) return host;
+        if (isSensitiveKeyName(hostname) && /^[ \t]*[:=]/.test(after)) return host;
+        if (/^[ \t]*=/.test(after)) return host;
+      }
+      return '[REDACTED_HOST]';
+    },
   );
 
   text = text.replace(/(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g, (token) => {
     const hasDigit = /\d/.test(token);
     const hasLetter = /[A-Za-z]/.test(token);
-    const hasLower = /[a-z]/.test(token);
-    const hasUpper = /[A-Z]/.test(token);
-    if (
-      (token.length >= 32 && hasDigit && hasLetter) ||
-      (hasDigit && hasLetter) ||
-      (hasUpper && hasLower) ||
-      new Set(token).size >= 10
-    ) {
+    const unique = new Set(token).size;
+    const highEntropy = unique >= 10 && unique / token.length >= 0.75;
+    if ((hasDigit && hasLetter) || highEntropy) {
       return '[REDACTED_TOKEN]';
     }
     return token;

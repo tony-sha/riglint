@@ -92,6 +92,7 @@ function fixtureEnv(
     pageCount?: number;
     initDelayMs?: number;
     toolsDelayMs?: number;
+    extraEnv?: Record<string, string>;
   } = {}
 ): {
   env: Record<string, string>;
@@ -111,6 +112,7 @@ function fixtureEnv(
   if (opts.pageCount !== undefined) env.MCP_PROBE_PAGE_COUNT = String(opts.pageCount);
   if (opts.initDelayMs !== undefined) env.MCP_PROBE_INIT_DELAY_MS = String(opts.initDelayMs);
   if (opts.toolsDelayMs !== undefined) env.MCP_PROBE_TOOLS_DELAY_MS = String(opts.toolsDelayMs);
+  if (opts.extraEnv) Object.assign(env, opts.extraEnv);
   return { env, statusFile, pidFile };
 }
 
@@ -124,6 +126,7 @@ function writeFixtureProject(
     fileName?: string;
     withArgSecret?: boolean;
     extraServer?: Record<string, unknown>;
+    extraEnv?: Record<string, string>;
   } = {}
 ): FixtureProject {
   const dir = freshDir('fx');
@@ -454,6 +457,89 @@ describe('runMcpProbe — protocol limits and failures', () => {
     expectNoProbeDiagnosticTraceFields(p.tracePath);
     const started = readTraceLines(p.tracePath).find((e) => e.kind === 'mcp_started');
     expect(started).toMatchObject({ kind: 'mcp_started', ok: false, failureCode: 'protocol_error' });
+  }, 30000);
+
+  it('redacts camelCase, dot/numeric suffix sensitive keys in live probe diagnostics', async () => {
+    const p = writeFixtureProject({ scenario: 'stdout-r2-keys' });
+    const result = await runMcpProbe(probeOptions(p));
+    expect(result.ok).toBe(false);
+    expect(result.failureCode).toBe('protocol_error');
+    const preview = result.stdoutPreview ?? '';
+    for (const leaked of ['openai_camel_secret', 'access_camel_secret', 'db_camel_secret', 'hunter2']) {
+      expect(preview).not.toContain(leaked);
+    }
+    expect(preview).toContain('openaiApiKey=[REDACTED]');
+    expect(preview).toContain('myAccessToken=[REDACTED]');
+    expect(preview).toContain('dbPassword=[REDACTED]');
+    expect(preview).toContain('password.raw=[REDACTED]');
+    expect(preview).toContain('secret123=[REDACTED]');
+    expectNoSecretLeak(JSON.stringify(result) + readFileSync(p.tracePath, 'utf8'), fixtureSecrets(p));
+    expectNoProbeDiagnosticTraceFields(p.tracePath);
+  }, 30000);
+
+  it('redacts full sensitive env values containing whitespace and punctuation', async () => {
+    const variants = ['alpha beta', 'alpha,beta', 'alpha;beta', 'alpha}beta', 'alpha]beta', 'alpha"beta', 'alpha  beta\nline'];
+    for (const [index, value] of variants.entries()) {
+      const p = writeFixtureProject({
+        scenario: 'stdout-r2-env',
+        extraEnv: { DB_PASSWORD: value, MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta', CUSTOM_VAR: 'secretvalue' },
+      });
+      const result = await runMcpProbe(probeOptions(p));
+      expect(result.ok, `variant ${index}`).toBe(false);
+      const preview = result.stdoutPreview ?? '';
+      expect(preview, `variant ${index}`).not.toContain('alpha');
+      expect(preview, `variant ${index}`).not.toContain('beta');
+      expect(preview, `variant ${index}`).not.toContain('line');
+      expect(preview, `variant ${index}`).toContain('DB_PASSWORD=[REDACTED_ENV]');
+      expect(preview, `variant ${index}`).toContain('[REDACTED_ENV]');
+      expectNoSecretLeak(preview, ['alpha', 'beta', 'secretvalue', 'more', 'tail']);
+      expectNoProbeDiagnosticTraceFields(p.tracePath);
+    }
+  }, 60000);
+
+  it('redacts sensitive env values followed by = or : suffixes in live probe diagnostics', async () => {
+    const envs = [
+      { DB_PASSWORD: 'secretvalue', MY_API_KEY: 'secretvalue', OPENAI_API_KEY: 'secretvalue', CUSTOM_VAR: 'secretvalue' },
+      { DB_PASSWORD: 'secretvalue=more', MY_API_KEY: 'secretvalue=more', OPENAI_API_KEY: 'secretvalue=more', CUSTOM_VAR: 'secretvalue=more' },
+      { DB_PASSWORD: 'secretvalue:tail', MY_API_KEY: 'secretvalue:tail', OPENAI_API_KEY: 'secretvalue:tail', CUSTOM_VAR: 'secretvalue:tail' },
+    ];
+    for (const extraEnv of envs) {
+      const p = writeFixtureProject({ scenario: 'stdout-r2-env', extraEnv });
+      const result = await runMcpProbe(probeOptions(p));
+      expect(result.ok, JSON.stringify(extraEnv)).toBe(false);
+      const preview = result.stdoutPreview ?? '';
+      expect(preview, JSON.stringify(extraEnv)).not.toContain('secretvalue');
+      expect(preview, JSON.stringify(extraEnv)).not.toContain('more');
+      expect(preview, JSON.stringify(extraEnv)).not.toContain('tail');
+      expect(preview, JSON.stringify(extraEnv)).toContain('CUSTOM_VAR=');
+      expect(preview, JSON.stringify(extraEnv)).toContain('[REDACTED_ENV]');
+      expect(preview, JSON.stringify(extraEnv)).toContain('DB_PASSWORD=[REDACTED_ENV]');
+      expectNoProbeDiagnosticTraceFields(p.tracePath);
+    }
+  }, 60000);
+
+  it('keeps file names, long identifiers, and non-sensitive query parameters readable in live probe diagnostics', async () => {
+    const p = writeFixtureProject({ scenario: 'stdout-r2-readable' });
+    const result = await runMcpProbe(probeOptions(p));
+    expect(result.ok).toBe(false);
+    expect(result.stdoutPreview).toBe(
+      'package.json server.js index.html processRequestHandler mcp_server_diagnostics supercalifragilisticexpialidocious token=[REDACTED]&foo=bar'
+    );
+    expectNoProbeDiagnosticTraceFields(p.tracePath);
+  }, 30000);
+
+  it('redacts escaped JSON secrets and bare placeholder keys in live probe diagnostics', async () => {
+    const p = writeFixtureProject({ scenario: 'stdout-r2-edge' });
+    const result = await runMcpProbe(probeOptions(p));
+    expect(result.ok).toBe(false);
+    const preview = result.stdoutPreview ?? '';
+    for (const leaked of ['escaped_secret', 'bare_placeholder_secret', 'quoted_placeholder_secret']) {
+      expect(preview).not.toContain(leaked);
+    }
+    expect(preview).toContain('{\\"token\\":\\"[REDACTED]\\"}');
+    expect(preview).toContain('[REDACTED]=[REDACTED]');
+    expect(preview).toContain('"[REDACTED]": "[REDACTED]"');
+    expectNoProbeDiagnosticTraceFields(p.tracePath);
   }, 30000);
 
   it('classifies protocol version mismatch during initialize', async () => {

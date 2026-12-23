@@ -116,9 +116,30 @@ describe('redactText adversarial secret & path scrubbing', () => {
   it('redacts values following placeholder keys and leaves unrelated words intact', () => {
     expect(redactText('[REDACTED_ENV]=secretvalue')).toBe('[REDACTED_ENV]=[REDACTED]');
     expect(redactText('"[REDACTED_ENV]": "secretvalue"')).toBe('"[REDACTED_ENV]": "[REDACTED]"');
+    expect(redactText('[REDACTED]=secretvalue')).toBe('[REDACTED]=[REDACTED]');
+    expect(redactText('"[REDACTED]": "secretvalue"')).toBe('"[REDACTED]": "[REDACTED]"');
     expect(redactText('MODE=ok token=tok api_key=key')).toBe(
       'MODE=ok token=[REDACTED] api_key=[REDACTED]',
     );
+  });
+
+  it('redacts camelCase, dot-suffix, numeric-suffix sensitive keys without touching ordinary words', () => {
+    expect(redactText('openaiApiKey=abcdef')).toBe('openaiApiKey=[REDACTED]');
+    expect(redactText('myAccessToken=tokvalue')).toBe('myAccessToken=[REDACTED]');
+    expect(redactText('myClientSecret=sec')).toBe('myClientSecret=[REDACTED]');
+    expect(redactText('dbPassword=hunter2')).toBe('dbPassword=[REDACTED]');
+    expect(redactText('userPassword=pass')).toBe('userPassword=[REDACTED]');
+    expect(redactText('password.raw=hunter2')).toBe('password.raw=[REDACTED]');
+    expect(redactText('secret123=abc')).toBe('secret123=[REDACTED]');
+    expect(redactText('monkey=value')).toBe('monkey=value');
+  });
+
+  it('redacts escaped JSON sensitive values and preserves unrelated query parameters', () => {
+    expect(redactText('{\\"token\\":\\"secret\\"}')).toBe('{\\"token\\":\\"[REDACTED]\\"}');
+    expect(redactText('{\\"token\\":\\"secret\\"}'.replace(/\\"/g, '"'))).toBe(
+      '{"token":"[REDACTED]"}',
+    );
+    expect(redactText('token=abc&foo=bar')).toBe('token=[REDACTED]&foo=bar');
   });
 
   it('redacts POSIX, Windows, MSYS, WSL, URL-encoded, UNC, and end-of-string home paths', () => {

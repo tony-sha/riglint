@@ -446,6 +446,58 @@ beforeAll(() => {
             command: NODE,
             args: [FIXTURE, '--init-mode', 'exit-before-response'],
           },
+          'e2e-r2-keys': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'keys'],
+          },
+          'e2e-r2-readable': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'readable'],
+          },
+          'e2e-r2-edge': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'edge'],
+          },
+          'e2e-r2-env-space': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha beta', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-env-comma': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha,beta', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-env-semicolon': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha;beta', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-env-brace': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha}beta', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-env-bracket': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha]beta', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-env-quote': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha"beta', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-env-newline': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha  beta\nline', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-suffix': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'suffix'],
+            env: { CUSTOM_VAR: 'secretvalue' },
+          },
         },
       },
       null,
@@ -1336,6 +1388,81 @@ describe('probe mcp CLI', () => {
       'E2E_TOOL_DESCRIPTION_SECRET',
     ]);
   });
+
+  it('redacts R2 sensitive keys, env values, escaped JSON, and placeholder keys in CLI diagnostics', async () => {
+    const runProbeCli = async (
+      serverName: string,
+      traceName: string,
+    ): Promise<{ preview: string; combined: string; rawStdout: string }> => {
+      const tracePath = writeTraceFile(traceName);
+      const result = await runCliCapture([
+        'probe',
+        'mcp',
+        serverName,
+        '--project',
+        projectDir,
+        '--trace-out',
+        tracePath,
+        '--json',
+      ]);
+      expect(result.code, serverName).toBe(1);
+      expect(result.stderr, serverName).toBe('');
+      const probe = JSON.parse(result.stdout) as {
+        ok: boolean;
+        failureCode?: string;
+        failureStage?: string;
+        failureReason?: string;
+        stdoutNonJson?: boolean;
+        stdoutPreview?: string;
+      };
+      expect(probe.ok, serverName).toBe(false);
+      expect(probe.failureCode, serverName).toBe('protocol_error');
+      expect(probe.failureStage, serverName).toBe('initialize');
+      expect(probe.failureReason, serverName).toBe('stdout_not_json');
+      expect(probe.stdoutNonJson, serverName).toBe(true);
+      const combined = result.stdout + fs.readFileSync(tracePath, 'utf8');
+      assertNoProbeDiagnosticsInTrace(tracePath);
+      assertNoLeak(combined, [FIXTURE, NODE]);
+      return { preview: probe.stdoutPreview ?? '', combined, rawStdout: result.stdout };
+    };
+
+    const keys = await runProbeCli('e2e-r2-keys', 'probe-mcp-r2-keys.jsonl');
+    for (const leaked of ['openai_camel_secret', 'access_camel_secret', 'db_camel_secret', 'hunter2']) {
+      assertNoLeak(keys.combined, [leaked]);
+    }
+    expect(keys.preview).toContain('openaiApiKey=[REDACTED]');
+    expect(keys.preview).toContain('myAccessToken=[REDACTED]');
+    expect(keys.preview).toContain('dbPassword=[REDACTED]');
+    expect(keys.preview).toContain('password.raw=[REDACTED]');
+    expect(keys.preview).toContain('secret123=[REDACTED]');
+
+    for (const variant of ['space', 'comma', 'semicolon', 'brace', 'bracket', 'quote', 'newline']) {
+      const env = await runProbeCli(`e2e-r2-env-${variant}`, `probe-mcp-r2-env-${variant}.jsonl`);
+      assertNoLeak(env.combined, ['alpha', 'beta']);
+      expect(env.preview, variant).not.toContain('line');
+      expect(env.preview, variant).toContain('DB_PASSWORD=[REDACTED_ENV]');
+      if (variant === 'newline') {
+        expect(env.preview, variant).toBe('DB_PASSWORD=[REDACTED_ENV]');
+      } else {
+        expect(env.preview, variant).toContain('[REDACTED_IDENTIFIER]=[REDACTED_ENV]');
+      }
+    }
+
+    const suffix = await runProbeCli('e2e-r2-suffix', 'probe-mcp-r2-suffix.jsonl');
+    assertNoLeak(suffix.combined, ['secretvalue', 'more', 'tail']);
+    expect(suffix.preview).toContain('CUSTOM_VAR=[REDACTED_ENV]');
+
+    const readable = await runProbeCli('e2e-r2-readable', 'probe-mcp-r2-readable.jsonl');
+    expect(readable.preview).toBe(
+      'package.json server.js index.html processRequestHandler mcp_server_diagnostics supercalifragilisticexpialidocious token=[REDACTED]&foo=bar'
+    );
+
+    const edge = await runProbeCli('e2e-r2-edge', 'probe-mcp-r2-edge.jsonl');
+    assertNoLeak(edge.combined, ['escaped_secret', 'bare_placeholder_secret', 'quoted_placeholder_secret']);
+    expect(edge.preview).toContain('{\\"token\\":\\"[REDACTED]\\"}');
+    expect(edge.preview).toContain('[REDACTED]=[REDACTED]');
+    expect(edge.preview).toContain('"[REDACTED]": "[REDACTED]"');
+  }, 120000);
 
   it('records spawn and protocol failures as JSON with exit 1', async () => {
     const spawnTrace = writeTraceFile('probe-mcp-spawn.jsonl');

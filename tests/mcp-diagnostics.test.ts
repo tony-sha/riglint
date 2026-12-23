@@ -204,4 +204,86 @@ describe('mcp diagnostics — metadata literal redaction and over-redaction guar
       expect(out, sample).not.toContain(secret);
     }
   });
+
+  it('redacts camelCase, dot-suffix, and numeric-suffix sensitive keys in previews', () => {
+    const camel = preview('openaiApiKey=cam1 myAccessToken=tok2 dbPassword=db3');
+    for (const secret of ['cam1', 'tok2', 'db3']) {
+      expect(camel).not.toContain(secret);
+    }
+    expect(camel).toContain('openaiApiKey=[REDACTED]');
+    expect(camel).toContain('myAccessToken=[REDACTED]');
+    expect(camel).toContain('dbPassword=[REDACTED]');
+
+    const suffixes = preview(
+      'myClientSecret=client4 userPassword=user5 password.raw=raw6 secret123=num7',
+    );
+    for (const secret of ['client4', 'user5', 'raw6', 'num7']) {
+      expect(suffixes).not.toContain(secret);
+    }
+    expect(suffixes).toContain('myClientSecret=[REDACTED]');
+    expect(suffixes).toContain('userPassword=[REDACTED]');
+    expect(suffixes).toContain('password.raw=[REDACTED]');
+    expect(suffixes).toContain('secret123=[REDACTED]');
+    expect(suffixes).not.toContain('[REDACTED_HOST]');
+    expect(preview('monkey=value')).toBe('monkey=value');
+  });
+
+  it('redacts complete sensitive env values with whitespace and punctuation before generic KV rules', () => {
+    const variants = [
+      'alpha beta',
+      'alpha,beta',
+      'alpha;beta',
+      'alpha}beta',
+      'alpha]beta',
+      'alpha"beta',
+      'alpha  beta\nline',
+    ];
+    for (const value of variants) {
+      const out = preview(`DB_PASSWORD=${value}`, spec({ env: { DB_PASSWORD: value } }));
+      expect(out, value).not.toContain('alpha');
+      expect(out, value).not.toContain('beta');
+      expect(out, value).not.toContain('line');
+      expect(out).toBe('DB_PASSWORD=[REDACTED_ENV]');
+    }
+    for (const key of ['MY_API_KEY', 'OPENAI_API_KEY']) {
+      const out = preview(`${key}=alpha beta`, spec({ env: { [key]: 'alpha beta' } }));
+      expect(out, key).not.toContain('alpha');
+      expect(out, key).not.toContain('beta');
+      expect(out, key).toContain('[REDACTED_ENV]');
+    }
+  });
+
+  it('redacts env values followed by = or : without treating key-position values as replacements', () => {
+    const partial = preview(
+      'CUSTOM_VAR=secretvalue=more CUSTOM_VAR=secretvalue:tail',
+      spec({ env: { CUSTOM_VAR: 'secretvalue' } }),
+    );
+    expect(partial).not.toContain('secretvalue');
+    expect(partial).not.toContain('more');
+    expect(partial).not.toContain('tail');
+    expect(partial).toContain('CUSTOM_VAR=[REDACTED_ENV]');
+
+    expect(
+      preview('CUSTOM_VAR=secretvalue=more', spec({ env: { CUSTOM_VAR: 'secretvalue=more' } })),
+    ).toBe('CUSTOM_VAR=[REDACTED_ENV]');
+    expect(
+      preview('CUSTOM_VAR=secretvalue:tail', spec({ env: { CUSTOM_VAR: 'secretvalue:tail' } })),
+    ).toBe('CUSTOM_VAR=[REDACTED_ENV]');
+  });
+
+  it('keeps file names, long identifiers, and non-sensitive query parameters readable', () => {
+    const readable =
+      'package.json server.js index.html processRequestHandler mcp_server_diagnostics ' +
+      'supercalifragilisticexpialidocious';
+    expect(preview(readable)).toBe(readable);
+    expect(preview('token=abc&foo=bar')).toBe('token=[REDACTED]&foo=bar');
+    expect(preview('host=api.internal.corp')).toContain('[REDACTED_HOST]');
+  });
+
+  it('handles escaped JSON tokens and bare placeholder keys without path over-redaction', () => {
+    expect(preview('{\\"token\\":\\"secret\\"}')).toBe('{\\"token\\":\\"[REDACTED]\\"}');
+    expect(preview('{\\"token\\":\\"secret value\\"}')).toBe('{\\"token\\":\\"[REDACTED]\\"}');
+    expect(preview('[REDACTED]=secretvalue')).toBe('[REDACTED]=[REDACTED]');
+    expect(preview('"[REDACTED]": "secretvalue"')).toBe('"[REDACTED]": "[REDACTED]"');
+  });
 });

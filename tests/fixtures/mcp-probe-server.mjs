@@ -172,6 +172,36 @@ function fixtureStderrPayload() {
 async function handleInitialize(id) {
   if (INIT_DELAY_MS > 0) await delay(INIT_DELAY_MS);
 
+  if (scenario === 'stdout-r2-keys') {
+    process.stdout.write(
+      'openaiApiKey=openai_camel_secret myAccessToken=access_camel_secret ' +
+        'dbPassword=db_camel_secret password.raw=hunter2 secret123=abc\n',
+    );
+    return;
+  }
+  if (scenario === 'stdout-r2-env') {
+    const custom = process.env.CUSTOM_VAR || '';
+    process.stdout.write(
+      `DB_PASSWORD=${process.env.DB_PASSWORD || ''} MY_API_KEY=${process.env.MY_API_KEY || ''} ` +
+        `OPENAI_API_KEY=${process.env.OPENAI_API_KEY || ''} ` +
+        `CUSTOM_VAR=${custom}=more CUSTOM_VAR=${custom}:tail\n`,
+    );
+    return;
+  }
+  if (scenario === 'stdout-r2-readable') {
+    process.stdout.write(
+      'package.json server.js index.html processRequestHandler ' +
+        'mcp_server_diagnostics supercalifragilisticexpialidocious token=abc&foo=bar\n',
+    );
+    return;
+  }
+  if (scenario === 'stdout-r2-edge') {
+    process.stdout.write(
+      'edge {\\"token\\":\\"escaped_secret\\"} [REDACTED]=bare_placeholder_secret ' +
+        '"[REDACTED]": "quoted_placeholder_secret"\n',
+    );
+    return;
+  }
   if (scenario === 'stdout-pollution') {
     process.stdout.write(`${fixtureLeakPayload()} padding=${'x'.repeat(400)}\n`);
     return;

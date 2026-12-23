@@ -10,15 +10,80 @@ const PEM_CLOSED_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-
 const PEM_UNCLOSED_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/\s:@"'<>]+(?::[^/\s@"'<>]*)?@/g;
-// Sensitive key names, including common prefixes/suffixes such as
-// JWT_SECRET, OPENAI_API_KEY, MY_CLIENT_SECRET, CUSTOM_TOKEN, DB_PASSWORD.
-const SENSITIVE_KEY_CORE =
-  'api[_.-]?key|apikey|access[_-]?token|authtoken|auth[_-]?token|refresh[_-]?token|refreshtoken|id[_-]?token|session[_-]?token|sessiontoken|client[_-]?secret|clientsecret|jwtsecret|secret[_-]?key|secretkey|private[_-]?key|privatekey|password|passwd|pwd|credential|credentials|secret|token|key|authorization|signature|sig';
-const SENSITIVE_KEY_SOURCE = `(?:[A-Za-z0-9]+[_.-])*(?:${SENSITIVE_KEY_CORE})(?:[_-][A-Za-z0-9]+)*`;
-const SENSITIVE_QUERY_RE = new RegExp(
-  `([?&]${SENSITIVE_KEY_SOURCE}=)[^&#\\s"'<>]+`,
-  'gi',
-);
+// Sensitive key names, including prefixed/suffixed snake_case forms,
+// camelCase boundaries (openaiApiKey, myAccessToken), dot/numeric suffixes
+// (password.raw, secret123), and short values. Candidate keys are validated
+// in JS so ordinary words such as "monkey" are not misclassified.
+const SENSITIVE_KEY_TOKENS = new Set([
+  'password',
+  'passwd',
+  'pwd',
+  'token',
+  'secret',
+  'credential',
+  'credentials',
+  'authorization',
+  'signature',
+  'sig',
+  'key',
+]);
+const SENSITIVE_KEY_JOINED = new Set([
+  'apikey',
+  'accesstoken',
+  'authtoken',
+  'refreshtoken',
+  'sessiontoken',
+  'idtoken',
+  'clientsecret',
+  'jwtsecret',
+  'secretkey',
+  'privatekey',
+]);
+const SENSITIVE_KEY_SUFFIXES = [
+  'password',
+  'passwd',
+  'credential',
+  'credentials',
+  'secret',
+  'token',
+  'authorization',
+  'signature',
+];
+
+function splitKeyNameTokens(rawKey: string): string[] {
+  const cleaned = rawKey.replace(/^\\?["']|\\?["']$/g, '');
+  if (!cleaned) return [];
+  const tokens: string[] = [];
+  const parts = cleaned.split(/[_.-]+/);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    const split = part
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .replace(/([A-Za-z])(\d)/g, '$1 $2')
+      .replace(/(\d)([A-Za-z])/g, '$1 $2')
+      .split(/\s+/);
+    for (let j = 0; j < split.length; j++) {
+      if (split[j]) tokens.push(split[j].toLowerCase());
+    }
+  }
+  return tokens;
+}
+
+export function isSensitiveKeyName(rawKey: string): boolean {
+  const tokens = splitKeyNameTokens(rawKey);
+  if (tokens.length === 0) return false;
+  for (let i = 0; i < tokens.length; i++) {
+    if (SENSITIVE_KEY_TOKENS.has(tokens[i])) return true;
+  }
+  const joined = tokens.join('');
+  if (SENSITIVE_KEY_JOINED.has(joined)) return true;
+  for (let i = 0; i < SENSITIVE_KEY_SUFFIXES.length; i++) {
+    if (joined.endsWith(SENSITIVE_KEY_SUFFIXES[i])) return true;
+  }
+  return false;
+}
 const SLACK_WEBHOOK_RE = /\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]+/g;
 const TELEGRAM_BOT_RE = /\/bot\d+:[A-Za-z0-9_-]{8,}(?=\/|$|\?|#|\s|["'<>])/g;
 const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
@@ -43,27 +108,61 @@ const TOKEN_PREFIX_RES: readonly RegExp[] = [
   /(?<![A-Za-z0-9_])SG\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
 ];
 
-// Key-value secrets are matched case-insensitively, including JSON/quoted keys,
-// prefixed/suffixed key names, and short values. Placeholder keys are also
-// handled so earlier literal replacement cannot expose "=<secret>" text.
-const KV_SECRET_RE = new RegExp(
-  `((?<![A-Za-z0-9_])["']?${SENSITIVE_KEY_SOURCE}["']?[ \\t]*[:=][ \\t]*)(?:"((?!\\[REDACTED)[^"\\r\\n]*)"|'((?!\\[REDACTED)[^'\\r\\n]*)'|((?!\\[REDACTED)[^\\s"',;}\\]]+))`,
-  'gi',
-);
-const PLACEHOLDER_KV_RE = new RegExp(
-  `((?:"\\[REDACTED_[A-Z0-9_]+\\]"|'\\[REDACTED_[A-Z0-9_]+\\]'|\\[REDACTED_[A-Z0-9_]+\\])[ \\t]*[:=][ \\t]*)(?:"((?!\\[REDACTED)[^"\\r\\n]*)"|'((?!\\[REDACTED)[^'\\r\\n]*)'|((?!\\[REDACTED)[^\\s"',;}\\]]+))`,
-  'g',
-);
+// Key-value secrets are matched case-insensitively, including JSON/quoted keys
+// (plus backslash-escaped JSON quotes), camelCase/dot/numeric key names, and
+// short values. Placeholder keys (including bare [REDACTED]) are also handled
+// so earlier literal replacement cannot expose "=<secret>" text.
+const KV_SECRET_RE =
+  /(?<![A-Za-z0-9_])((?:\\?["'])?([A-Za-z0-9_.-]+)(?:\\?["'])?[ \t]*[:=][ \t]*)(?:"((?!\[REDACTED)[^"\r\n]*)"|'((?!\[REDACTED)[^'\r\n]*)'|\\"((?!\[REDACTED)[^"\\\r\n]*)\\"|((?!\\?\[REDACTED)(?!\\")(?!\\')[^\s"',;}&#\]]+))/gi;
+const PLACEHOLDER_KV_RE =
+  /((?:\\?["'])?\[REDACTED(?:_[A-Z0-9_]+)?\](?:\\?["'])?[ \t]*[:=][ \t]*)(?:"((?!\[REDACTED)[^"\r\n]*)"|'((?!\[REDACTED)[^'\r\n]*)'|\\"((?!\[REDACTED)[^"\\\r\n]*)\\"|((?!\\?\[REDACTED)(?!\\")(?!\\')[^\s"',;}&#\]]+))/g;
 
-function replaceKvSecret(
-  _match: string,
+function formatKvReplacement(
   prefix: string,
   dqVal: string | undefined,
   sqVal: string | undefined,
+  escDqVal: string | undefined,
+  rawVal: string | undefined,
 ): string {
   if (dqVal !== undefined) return `${prefix}"[REDACTED]"`;
   if (sqVal !== undefined) return `${prefix}'[REDACTED]'`;
+  if (escDqVal !== undefined) return `${prefix}\\"[REDACTED]\\"`;
   return `${prefix}[REDACTED]`;
+}
+
+function replaceSensitiveKvText(text: string): string {
+  const re = KV_SECRET_RE;
+  re.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const prefix = match[1];
+    const key = match[2];
+    if (!isSensitiveKeyName(key)) {
+      // Do not consume a non-sensitive key's value: a nested sensitive
+      // key=value (for example after "Note: token=...") must still match.
+      re.lastIndex = match.index + prefix.length;
+      continue;
+    }
+    out += text.slice(cursor, match.index);
+    out += formatKvReplacement(prefix, match[3], match[4], match[5], match[6]);
+    cursor = match.index + match[0].length;
+  }
+  re.lastIndex = 0;
+  return out + text.slice(cursor);
+}
+
+function replacePlaceholderKv(
+  match: string,
+  prefix: string,
+  dqVal: string | undefined,
+  sqVal: string | undefined,
+  escDqVal: string | undefined,
+  rawVal: string | undefined,
+): string {
+  if (!/\[REDACTED(?:_[A-Z0-9_]+)?\]/i.test(prefix)) return match;
+  return formatKvReplacement(prefix, dqVal, sqVal, escDqVal, rawVal);
 }
 
 // URL-encoded home paths: %2FUsers%2F<user>, %2Fhome%2F<user>, C%3A%5CUsers%5C<user>, C%3A%2FUsers%2F<user>
@@ -108,9 +207,8 @@ export function redactText(text: string, opts?: RedactOptions): string {
   // 2) Bare JWTs
   out = out.replace(JWT_RE, '[REDACTED_JWT]');
 
-  // 3) URL userinfo and sensitive query params
+  // 3) URL userinfo (sensitive query params are covered by key-value matching)
   out = out.replace(URL_USERINFO_RE, '$1***@');
-  out = out.replace(SENSITIVE_QUERY_RE, '$1[REDACTED]');
 
   // 4) Webhook / bot secret paths
   out = out.replace(SLACK_WEBHOOK_RE, '/services/***');
@@ -124,10 +222,11 @@ export function redactText(text: string, opts?: RedactOptions): string {
     out = out.replace(TOKEN_PREFIX_RES[i], '[REDACTED_TOKEN]');
   }
 
-  // 7) Key-value secrets (case-insensitive, prefixed/suffixed keys, short and
-  //    quoted values), including values following an already-redacted key.
-  out = out.replace(KV_SECRET_RE, replaceKvSecret);
-  out = out.replace(PLACEHOLDER_KV_RE, replaceKvSecret);
+  // 7) Key-value secrets (case-insensitive, camelCase/dot/numeric keys, short
+  //    and quoted/escaped-JSON values), including values following an
+  //    already-redacted key.
+  out = replaceSensitiveKvText(out);
+  out = out.replace(PLACEHOLDER_KV_RE, replacePlaceholderKv);
 
   // 8) Explicit custom homeDirs (longest-first to avoid partial prefix shadowing)
   if (opts?.homeDirs && opts.homeDirs.length > 0) {
