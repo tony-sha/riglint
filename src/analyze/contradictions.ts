@@ -131,10 +131,12 @@ function findToolHits(text: string, tools: readonly string[]): ToolHit[] {
 }
 
 // A tool mention expanded into a concrete subcommand/script invocation, e.g.
-// "bun run build", "npm exec vitest", "pnpm dlx tsc". Such a mention names a
-// command rather than the tool itself, so a negation over it is script-scoped.
+// "bun run build", "npm exec vitest", "pnpm dlx tsc", "npm ci", "npm i".
+// Such a mention names a command rather than the tool itself, so a negation
+// over it is script-scoped. The short aliases "ci" and "i" are common npm
+// install-style invocations and must be recognised too.
 const SPECIFIC_COMMAND_TAIL_RE =
-  /^\s+(?:run|exec|x|dlx|test|start|dev|build|add|install|remove|uninstall|update|upgrade|publish|pack|create|init|link|why|list|ls|outdated|audit)\b/i;
+  /^\s+(?:run|exec|x|dlx|test|t|start|dev|build|add|install|i|ci|rebuild|dedupe|prune|restart|stop|rm|unlink|up|remove|uninstall|update|upgrade|publish|pack|create|init|link|why|list|ls|outdated|audit|cache|version|view|info|config|login|logout|whoami|search|doctor|fund|docs|edit|prefix|root|bin|explore)\b/i;
 
 function hasSpecificCommandTail(text: string, toolEnd: number): boolean {
   return SPECIFIC_COMMAND_TAIL_RE.test(text.slice(toolEnd));
@@ -155,10 +157,25 @@ function bareToolsInSpan(span: string, tools: readonly string[]): string[] {
 const EN_DIRECT_BAN_FRAME_RE =
   /\b(?:never|do\s+not|don['’]?t|must\s+not|should\s+not|would\s+not|will\s+not|cannot|can\s+not|avoid|prohibit(?:ed|s)?|forbid(?:s|den)?|banned?|no\s+longer|stop)\b(?:\s+(?:always|ever|directly|explicitly|locally|globally|also))?\s+(?:use|using|run|running|invoke|invoking|execute|executing|install|installing|rely\s+on|depend(?:ing)?\s+on|choose|choosing|pick|picking|adopt|adopting|switch\s+to|stick\s+with)\b/gi;
 
+// Strong English ban verbs that may bind the tool directly with no use verb
+// ("Ban npm.", "Forbid npm.", "Prohibit npm.", "Banned npm.",
+// "Avoid npm at all costs.", "Ban using npm" is covered via the region after
+// the verb). Deliberately excludes the broad negators "never" / "do not" /
+// "don't": those stay frame-governed so "Never edit X" or "Do not apply Y"
+// cannot bridge across unrelated verbs to a package manager.
+const EN_DIRECT_BAN_NO_VERB_RE =
+  /\b(?:avoid(?:s|ed)?|ban(?:s|ned)?|forbid(?:s|den)?|prohibit(?:s|ed)?)\b/gi;
+
 // The object region after a ban verb ends at a subordinate/new predicate or
 // punctuation, so a later positive clause cannot be pulled into the ban.
+// "instead of"/"rather than" mark the preferred alternative: only the tool
+// before the marker is banned ("Ban yarn instead of npm" bans yarn, not npm).
 const BAN_OBJECT_REGION_STOP_RE =
-  /\s+(?:unless|because|since|although|though|but|however|if|when|whenever|while|whereas|therefore|thus|after|before)\b|and\s+(?:always|must|prefer|strictly|only|use|using|run|running|install|choose|choosing|stick|switch|adopt)\b|[;:—–()[\]{}]/i;
+  /\s+(?:unless|because|since|although|though|but|however|if|when|whenever|while|whereas|therefore|thus|after|before|instead\s+of|rather\s+than)\b|and\s+(?:always|must|prefer|strictly|only|use|using|run|running|install|choose|choosing|stick|switch|adopt)\b|[;:—–()[\]{}]/i;
+
+// Chinese contrast boundary: "禁止使用 yarn 而不是 npm" bans only yarn; the
+// tool after 而不是/而非 is the preferred alternative and must be excluded.
+const ZH_CONTRAST_STOP_RE = /而不是|而非|而不用|而不要|而不是用/;
 
 const ZH_DIRECT_BAN_FRAME_RE =
   /(?:禁止|严禁|不要|切勿|请勿|不得|不允许|不许|避免)\s*(?:使用|用|运行|跑|执行|安装|选择|采用|依赖)/g;
@@ -184,11 +201,28 @@ function directBannedTools(clause: string, tools: readonly string[]): string[] {
     }
   }
 
+  EN_DIRECT_BAN_NO_VERB_RE.lastIndex = 0;
+  let noVerb: RegExpExecArray | null;
+  while ((noVerb = EN_DIRECT_BAN_NO_VERB_RE.exec(clause)) !== null) {
+    const regionStart = noVerb.index + noVerb[0].length;
+    let regionEnd = clause.length;
+    const stop = BAN_OBJECT_REGION_STOP_RE.exec(clause.slice(regionStart));
+    if (stop) regionEnd = regionStart + stop.index;
+    const region = clause.slice(regionStart, regionEnd);
+    for (const hit of findToolHits(region, tools)) {
+      if (hasSpecificCommandTail(region, hit.end)) continue;
+      banned.add(hit.tool);
+    }
+  }
+
   ZH_DIRECT_BAN_FRAME_RE.lastIndex = 0;
   let zhFrame: RegExpExecArray | null;
   while ((zhFrame = ZH_DIRECT_BAN_FRAME_RE.exec(clause)) !== null) {
     const regionStart = zhFrame.index + zhFrame[0].length;
-    const region = clause.slice(regionStart);
+    let regionEnd = clause.length;
+    const contrast = ZH_CONTRAST_STOP_RE.exec(clause.slice(regionStart));
+    if (contrast) regionEnd = regionStart + contrast.index;
+    const region = clause.slice(regionStart, regionEnd);
     for (const hit of findToolHits(region, tools)) {
       if (hasSpecificCommandTail(region, hit.end)) continue;
       banned.add(hit.tool);
