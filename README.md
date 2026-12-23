@@ -5,6 +5,8 @@
 [![Glama MCP server](https://glama.ai/mcp/servers/tony-sha/riglint/badges/score.svg)](https://glama.ai/mcp/servers/tony-sha/riglint)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](./package.json)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-tony-sha-riglint-1fb9c2ec/badge.svg)](https://www.tensorblock.co/mcp/servers/github-tony-sha-riglint-1fb9c2ec)
+
 
 **Zero-dependency, 100% local static and runtime auditor for AI coding agent rigs.**
 
