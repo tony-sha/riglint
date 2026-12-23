@@ -140,8 +140,49 @@ async function handleToolsList(id, params) {
   writeStatus({ toolsServed: true });
 }
 
+function fixtureLeakPayload() {
+  return [
+    'STDOUT_POLLUTION_MARKER',
+    `cmd=${process.argv[0]}`,
+    `cwd=${process.cwd()}`,
+    `args=${process.argv.slice(2).join(' ')}`,
+    `env=${process.env.RIGLINT_TEST_SECRET || ''}`,
+    `unique=${process.env.RIGLINT_UNIQUE_ENV_SECRET || ''}`,
+    'url=https://user:pass@pollution.invalid/path?token=URLSECRET_2c6f0a93b1',
+    'api_key=pollution_short_secret',
+  ].join(' ');
+}
+
+function fixtureStderrPayload() {
+  return [
+    'Error: fixture startup crash',
+    `    at main (${process.cwd()}/mcp-probe-server.mjs:1:1)`,
+    `    cmd=${process.argv[0]}`,
+    `    args=${process.argv.slice(2).join(' ')}`,
+    `    env=${process.env.RIGLINT_TEST_SECRET || ''}`,
+    `    unique=${process.env.RIGLINT_UNIQUE_ENV_SECRET || ''}`,
+    '    url=https://user:pass@crash.invalid/path?token=CRASHSECRET',
+    '    api_key=crash_short_secret',
+    '',
+  ].join('\n');
+}
+
 async function handleInitialize(id) {
   if (INIT_DELAY_MS > 0) await delay(INIT_DELAY_MS);
+
+  if (scenario === 'stdout-pollution') {
+    process.stdout.write(`${fixtureLeakPayload()} padding=${'x'.repeat(400)}\n`);
+    return;
+  }
+  if (scenario === 'startup-crash') {
+    fs.writeSync(2, fixtureStderrPayload());
+    process.exit(7);
+  }
+  if (scenario === 'stderr-error') {
+    fs.writeSync(2, `${fixtureStderrPayload().split('\n')[0]} env=${process.env.RIGLINT_TEST_SECRET || ''} path=${process.cwd()}/x url=https://user:pass@err.invalid/path args=${process.argv.slice(2).join(' ')}\n`);
+    send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'fixture deliberate init failure' } });
+    return;
+  }
 
   if (scenario === 'init-error') {
     send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'fixture deliberate init failure' } });
@@ -153,6 +194,10 @@ async function handleInitialize(id) {
   }
   if (scenario === 'init-bad-version') {
     send({ jsonrpc: '2.0', id, result: { protocolVersion: 12345, capabilities: {} } });
+    return;
+  }
+  if (scenario === 'version-mismatch') {
+    send({ jsonrpc: '2.0', id, result: { protocolVersion: '2024-11-05', capabilities: {} } });
     return;
   }
   if (scenario === 'init-no-version') {

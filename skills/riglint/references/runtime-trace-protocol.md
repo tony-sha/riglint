@@ -45,7 +45,7 @@ Beyond the common fields, only the listed fields are allowed per kind. Any other
 | `mcp_called` | `mcpServerId`, `ok`, `durationMs` | `failureCode` | same semantics as `mcp_started` |
 | `session_end` | `status` | — | `status` ∈ `ok` \| `error` \| `aborted` |
 
-Events deliberately carry **no** paths, prompts, tool names, tool arguments, commands, scripts, URLs, environment variables, raw error text, or nested objects. IDs are the scanner's 12-character lowercase hex hashes (see §5).
+Events deliberately carry **no** paths, prompts, tool names, tool arguments, commands, scripts, URLs, environment variables, raw error text, or nested objects. IDs are the scanner's 12-character lowercase hex hashes (see §5). Probe diagnostics (failure stage/reason, exit status, stdout/stderr classification and any sanitized stdout preview) are returned only in the `probe mcp` result/CLI output and are never added to trace events; the trace keeps only the coarse `failureCode` field below.
 
 ---
 
@@ -218,7 +218,7 @@ The analyzer derives display references only from accepted events and the static
 | `adapter codex-exec` | `mcp_called` | `completed` → `ok:true`; `failed`/`error`, or empty status with non-null `error` → `tool_error`; `interrupted` and any other non-empty status (including `in_progress`) → `unknown`; started items still pending at EOF → `protocol_error`. |
 | `mcp-proxy` | `mcp_started` | spawn failure → `spawn_error`; initialize JSON-RPC error / invalid result / decoder failure / early child exit while initialize pending → `protocol_error`; initialize deadline exceeded → `timeout`. |
 | `mcp-proxy` | `mcp_called` | JSON-RPC error response → `tool_error`; response with non-object/absent result or pending call ended by child exit/abort/startup timeout → `protocol_error`; `notifications/cancelled` match → `unknown`. |
-| `probe mcp` | `mcp_started` | spawn failure → `spawn_error`; initialize error/invalid result/framing/protocol failure → `protocol_error`; total deadline → `timeout`. |
+| `probe mcp` | `mcp_started` | spawn failure → `spawn_error`; initialize/tools-list error, invalid result, version mismatch, stdout framing/JSON failure, early exit, write failure, pagination/tool limit, or other protocol failure → `protocol_error`; total deadline → `timeout`. Finer-grained stage/reason and stdout/stderr diagnostics stay in the probe result/CLI output, not in the trace. |
 | `probe skill` | — | Always `session_end` status `ok`; no failure events. |
 
 `session_end` status rules per producer:
@@ -247,7 +247,7 @@ No adapter, probe, manifest, watch report, or exported trace report writes any o
 
 - prompts, messages, reasoning, agent text, tool names, tool arguments/parameters, tool results, raw JSON-RPC params/results/errors;
 - absolute or relative filesystem paths, transcript paths, cwd, config paths, raw source file contents;
-- commands, argv, child stdout/stderr (except the disclosed transparent `mcp-proxy` passthrough: child stdout as MCP protocol traffic to the proxy's stdout and child stderr to the proxy's stderr), environment variables, headers, URLs, credentials, or raw external session/turn/tool IDs;
+- commands, argv, child stdout/stderr (except the disclosed transparent `mcp-proxy` passthrough: child stdout as MCP protocol traffic to the proxy's stdout and child stderr to the proxy's stderr, and the bounded, sanitized `probe mcp` stdout preview described in [adapters.md](adapters.md) — never written to the trace), environment variables, headers, URLs, credentials, or raw external session/turn/tool IDs;
 - skill body content, descriptions, or script contents.
 
-Only hashed 12-hex IDs, coarse metrics, counts, fixed enums, booleans, and validated durations leave these commands. The one deliberate exception is `mcp-proxy`: the child server's stdout is transparently forwarded byte-for-byte to the proxy's own stdout as MCP protocol traffic, and the child server's stderr is transparently forwarded byte-for-byte to the proxy's own stderr. Neither stream is written to the trace: the proxy observes parsed stdout JSON-RPC only for coarse lifecycle events, and stderr is not parsed. See [adapters.md](adapters.md).
+Only hashed 12-hex IDs, coarse metrics, counts, fixed enums, booleans, and validated durations reach the trace. The one deliberate raw-passthrough exception is `mcp-proxy`: the child server's stdout is transparently forwarded byte-for-byte to the proxy's own stdout as MCP protocol traffic, and the child server's stderr is transparently forwarded byte-for-byte to the proxy's own stderr. Neither stream is written to the trace: the proxy observes parsed stdout JSON-RPC only for coarse lifecycle events, and stderr is not parsed. `probe mcp` failure results/CLI JSON may additionally carry fixed diagnostic enums/counts and a bounded sanitized stdout preview (at most 160 code points, with launch metadata/URLs/paths/secrets redacted to fixed placeholders); raw stderr is never emitted, only a fixed count/classification summary. None of these probe diagnostic fields are written to the trace. See [adapters.md](adapters.md).

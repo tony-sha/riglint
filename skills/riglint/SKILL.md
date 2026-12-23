@@ -53,7 +53,7 @@ Zero-dependency, read-only static auditor for AI coding agent instruction files,
    riglint probe mcp example-server . --trace-out .riglint/probe.jsonl --json
    riglint probe skill demo-skill . --json
    ```
-   New commands report failures as `riglint: <CODE>` with exit `1`, never echo raw paths/IDs/tool content, and reject `--no-redact`. `probe mcp` executes the configured local MCP command (only `initialize` + `tools/list`, never `tools/call`); `mcp-proxy` forwards server stderr unchanged; `trace-watch` does not refresh its static baseline until restarted. See [references/adapters.md](references/adapters.md) for configuration examples and disclosures.
+   New commands report failures as `riglint: <CODE>` with exit `1`, never echo raw paths/IDs/tool content, and reject `--no-redact`. `probe mcp` executes the configured local MCP command (only `initialize` + `tools/list`, never `tools/call`) and may include optional sanitized failure diagnostics in its result/CLI output (never in the trace; raw stderr is never emitted); `mcp-proxy` forwards server stderr unchanged; `trace-watch` does not refresh its static baseline until restarted. See [references/adapters.md](references/adapters.md) for configuration examples and disclosures.
 
 ## Privacy & Safety Guarantees
 

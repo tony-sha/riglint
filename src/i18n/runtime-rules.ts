@@ -54,7 +54,8 @@ const ZH_CN_RULES: Record<RuntimeRuleId, RuntimeRuleI18n> = {
   },
   'RL-RUN-05': {
     title: '已启用的 MCP 服务在完整会话中从未被使用',
-    shortDescription: '已启用的 MCP 服务在所有完整匹配会话中均无启动或调用事件。',
+    shortDescription:
+      '已启用的 stdio MCP 服务在所有完整匹配会话中均无启动或调用事件；HTTP/SSE 等不可观测 transport 不参与该规则。',
     message: '已启用的 MCP 服务 {serverRef} 在 {eligibleSessions} 个完整匹配会话中没有任何启动或调用事件。',
     suggestion: '请禁用该 Agent 未使用的 MCP 服务，以降低启动上下文开销。',
   },

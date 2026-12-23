@@ -410,7 +410,7 @@ beforeAll(() => {
           },
           'e2e-init-error': {
             command: NODE,
-            args: [FIXTURE, '--init-mode', 'error'],
+            args: [FIXTURE, '--init-mode', 'error', '--stderr-notice'],
           },
           'e2e-init-exit': {
             command: NODE,
@@ -1363,9 +1363,32 @@ describe('probe mcp CLI', () => {
     const protocolProbe = JSON.parse(protocolResult.stdout) as {
       ok: boolean;
       failureCode?: string;
+      failureStage?: string;
+      failureReason?: string;
+      stdoutNonJson?: boolean;
+      stdoutClassification?: string;
+      stderrPresent?: boolean;
+      stderrBytes?: number;
+      stderrLines?: number;
+      stderrClassification?: string;
+      stderrSummary?: string;
+      exitCode?: number;
     };
     expect(protocolProbe.ok).toBe(false);
     expect(protocolProbe.failureCode).toBe('protocol_error');
+    expect(protocolProbe.failureStage).toBe('initialize');
+    expect(protocolProbe.failureReason).toBe('handshake_error');
+    expect(protocolProbe.stdoutNonJson).toBe(false);
+    expect(protocolProbe.stdoutClassification).toBe('json_like');
+    expect(protocolProbe.exitCode).toBeUndefined();
+    expect(protocolProbe.stderrPresent).toBe(true);
+    expect(protocolProbe.stderrBytes).toBeGreaterThan(0);
+    expect(protocolProbe.stderrLines).toBe(1);
+    expect(protocolProbe.stderrClassification).toBe('unknown');
+    expect(protocolProbe.stderrSummary).toContain(
+      'stderr non-empty: classification=unknown lines=1 bytes='
+    );
+    expect(protocolProbe.stderrSummary).toContain('raw content omitted for privacy');
     const protocolEvents = readTraceEvents(protocolTrace);
     expect(protocolEvents).toHaveLength(3);
     expect(protocolEvents[1]).toMatchObject({
@@ -1379,6 +1402,33 @@ describe('probe mcp CLI', () => {
       FIXTURE,
       NODE,
       'E2E_INIT_ERROR_SECRET',
+      'E2E_STDERR_NOTICE',
+    ]);
+
+    const protocolSummary = await runCliCapture([
+      'probe',
+      'mcp',
+      'e2e-init-error',
+      '--project',
+      projectDir,
+    ]);
+    expect(protocolSummary.code).toBe(1);
+    expect(protocolSummary.stderr).toBe('');
+    expect(protocolSummary.stdout).toContain('ok: false');
+    expect(protocolSummary.stdout).toContain('failureCode: protocol_error');
+    expect(protocolSummary.stdout).toContain('failureStage: initialize');
+    expect(protocolSummary.stdout).toContain('failureReason: handshake_error');
+    expect(protocolSummary.stdout).toContain('stdoutNonJson: false');
+    expect(protocolSummary.stdout).toContain('stderrPresent: true');
+    expect(protocolSummary.stdout).toContain('stderrLines: 1');
+    expect(protocolSummary.stdout).toContain('stderrClassification: unknown');
+    expect(protocolSummary.stdout).toContain('raw content omitted for privacy');
+    assertNoLeak(protocolSummary.stdout, [
+      ...scanSecrets('none'),
+      FIXTURE,
+      NODE,
+      'E2E_INIT_ERROR_SECRET',
+      'E2E_STDERR_NOTICE',
     ]);
   });
 

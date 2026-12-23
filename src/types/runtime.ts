@@ -99,7 +99,7 @@ export const RULE_METADATA_RUNTIME: Record<RuntimeRuleId, RuntimeRuleMeta> = Obj
     defaultSeverity: 'info',
     title: 'Enabled MCP server was never used in complete sessions',
     shortDescription:
-      'An enabled MCP server for the traced agent had no start or call event across all complete matched sessions.',
+      'An enabled stdio MCP server for the traced agent had no start or call event across all complete matched sessions. Non-stdio transports are excluded because they are not observable by the probe.',
     remediationSummary:
       'Disable MCP servers that are not used by this agent to reduce startup context cost.',
     i18nKey: 'rules.runtime.RL-RUN-05',

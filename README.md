@@ -72,7 +72,7 @@ Runtime trace analysis compares observed agent events with the same static basel
 | `RL-RUN-02` | Two distinct canonical skill groups with a static collision pair activated in the same turn. |
 | `RL-RUN-03` | MCP server startup failure or tool-call failure. |
 | `RL-RUN-04` | MCP startup or tool-call latency reaching the configured warning or error threshold. |
-| `RL-RUN-05` | Enabled MCP servers with no start or call events across complete matched sessions. |
+| `RL-RUN-05` | Enabled stdio MCP servers with no start or call events across complete matched sessions (HTTP/SSE transports excluded). |
 | `RL-RUN-06` | Runtime startup tokens deviating from the static context-tax estimate beyond configured thresholds. |
 
 ---
@@ -159,7 +159,7 @@ riglint probe skill demo-skill . --json
 ```
 
 - **Exit codes**: `0` success; `1` fixed-code failure with stderr `riglint: <CODE>` and no paths, raw tokens, commands, URLs, or tool content. `trace-watch` exits `0` on `--once`, `--max-updates`, or signal cancellation.
-- **Privacy**: traces and probe summaries contain only hashed 12-hex IDs, counts, fixed enums, and clamped durations. All runtime trace, adapter, watch, and probe commands reject `--no-redact`. The trace writer refuses to append to corrupt or half-written traces.
+- **Privacy**: traces contain only hashed 12-hex IDs, counts, fixed enums, and clamped durations. `probe mcp` failure output adds fixed stage/reason/exit diagnostics, counts/classifications, a bounded sanitized stdout preview (at most 160 code points with fixed redaction placeholders, never written to the trace), and a fixed stderr summary; raw stderr is never emitted. All runtime trace, adapter, watch, and probe commands reject `--no-redact`. The trace writer refuses to append to corrupt or half-written traces.
 - **Safety & disclosures**: `mcp-proxy` forwards the child server's stderr byte-for-byte (not recorded in the trace). `probe mcp` launches the configured local MCP server and only skips `tools/call`; the server process itself may access the network. The probe's `configHash` binds `command`/`args`/URL origin+path but not `env`/`cwd`, so post-scan edits to only `env`/`cwd` are not detected. `trace-watch` scans the static baseline once and does not refresh it until restarted. Codex JSONL replay without duration fields yields near-zero durations. `probe skill` reads only in-memory metadata and never executes scripts.
 
 See [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters.md) for hook configuration, proxy wrappers, pipeline examples, error codes, and the full privacy disclosures.

@@ -628,6 +628,10 @@ export function evaluateRuntimeRules(ctx: RuntimeRuleContext): RuntimeRuleResult
       const used = usedByAgent.get(agent) ?? new Set<string>();
       for (const server of baselineInventory.mcpServers) {
         if (server.agent !== agent || server.enabled !== true) continue;
+        // Only stdio MCP servers produce observable runtime start/call events.
+        // URL transports (http/sse) and unknown transports are not supported by
+        // the probe, so absence of events is not evidence of an unused server.
+        if (server.transport !== 'stdio') continue;
         if (used.has(server.id)) continue;
         const serverRef = shortHash(`mcp:${server.id}`);
         findings.push(

@@ -386,6 +386,26 @@ function formatMcpProbeSummary(result: Awaited<ReturnType<typeof runMcpProbe>>):
     `schemaTokenEstimate: ${result.schemaTokenEstimate}`,
   ];
   if (result.failureCode !== undefined) lines.push(`failureCode: ${result.failureCode}`);
+  if (result.failureStage !== undefined) lines.push(`failureStage: ${result.failureStage}`);
+  if (result.failureReason !== undefined) lines.push(`failureReason: ${result.failureReason}`);
+  if (result.exitCode !== undefined) lines.push(`exitCode: ${result.exitCode}`);
+  if (result.exitSignal !== undefined) lines.push(`exitSignal: ${result.exitSignal}`);
+  if (result.stdoutNonJson !== undefined) lines.push(`stdoutNonJson: ${result.stdoutNonJson}`);
+  if (result.stdoutBytes !== undefined) lines.push(`stdoutBytes: ${result.stdoutBytes}`);
+  if (result.stdoutClassification !== undefined) {
+    lines.push(`stdoutClassification: ${result.stdoutClassification}`);
+  }
+  if (result.stdoutPreview !== undefined) lines.push(`stdoutPreview: ${result.stdoutPreview}`);
+  if (result.stdoutPreviewTruncated !== undefined) {
+    lines.push(`stdoutPreviewTruncated: ${result.stdoutPreviewTruncated}`);
+  }
+  if (result.stderrPresent !== undefined) lines.push(`stderrPresent: ${result.stderrPresent}`);
+  if (result.stderrBytes !== undefined) lines.push(`stderrBytes: ${result.stderrBytes}`);
+  if (result.stderrLines !== undefined) lines.push(`stderrLines: ${result.stderrLines}`);
+  if (result.stderrClassification !== undefined) {
+    lines.push(`stderrClassification: ${result.stderrClassification}`);
+  }
+  if (result.stderrSummary !== undefined) lines.push(`stderrSummary: ${result.stderrSummary}`);
   return `${lines.join('\n')}\n`;
 }
 

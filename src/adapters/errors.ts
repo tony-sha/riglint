@@ -38,13 +38,26 @@ const TRACE_WRITER_ERROR_MESSAGES: Record<TraceWriterErrorCode, string> = {
   TRACE_WRITER_IO_ERROR: 'Trace writer I/O operation failed.',
 };
 
+export type AdapterErrorDetail = string | number | boolean;
+
+export interface AdapterErrorOptions {
+  /** Optional fixed machine-readable diagnostic, safe to expose. */
+  diagnosticCode?: string;
+  /** Optional bounded, non-sensitive metadata. Never include raw user content. */
+  details?: Readonly<Record<string, AdapterErrorDetail>>;
+}
+
 export class AdapterError extends Error {
   readonly code: AdapterErrorCode;
+  readonly diagnosticCode?: string;
+  readonly details?: Readonly<Record<string, AdapterErrorDetail>>;
 
-  constructor(code: AdapterErrorCode, message?: string) {
+  constructor(code: AdapterErrorCode, message?: string, options?: AdapterErrorOptions) {
     super(message ?? ADAPTER_ERROR_MESSAGES[code]);
     this.name = 'AdapterError';
     this.code = code;
+    if (options?.diagnosticCode !== undefined) this.diagnosticCode = options.diagnosticCode;
+    if (options?.details !== undefined) this.details = options.details;
   }
 }
 
