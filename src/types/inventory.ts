@@ -73,6 +73,11 @@ export interface McpServerRecord {
   estimatedTokens: number;    // default 1800 when enabled, 0 when disabled (tagged estimated)
 }
 
+export interface PackageJsonScriptEntry {
+  dir: string;                 // POSIX directory containing package.json ('' for project root)
+  scripts: string[];           // sorted script keys (empty when package.json has no scripts object)
+}
+
 export interface RigInventory {
   schemaVersion: '1.0';
   mode: 'full' | 'project-only' | 'global-only' | 'skill-check';
@@ -87,6 +92,7 @@ export interface RigInventory {
   scanTruncated: boolean;              // true if 2,000 file cap or depth > 6 hit
   hasPackageJson: boolean;
   packageScripts: string[];            // sorted script keys from project root package.json
+  packageJsonScripts?: PackageJsonScriptEntry[]; // nearest-ancestor resolution data (v0.2.1)
   skippedSymlinkEscapes: number;
   skippedTooLarge: string[];           // POSIX paths exceeding size cap (1 MiB text / 16 MiB JSON)
 }

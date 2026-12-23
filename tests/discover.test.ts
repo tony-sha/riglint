@@ -463,6 +463,43 @@ describe('scanRig multi-agent discovery', () => {
     expect(manyInv.existingRelPaths.length).toBeLessThanOrEqual(MAX_PROJECT_FILES);
   }, 20000);
 
+  it('collects script keys from every walked package.json for nearest-ancestor resolution', () => {
+    const fakeHome = makeTempDir('riglint-home-pkgs-');
+    const proj = makeTempDir('riglint-pkgs-');
+    writeFile(proj, 'package.json', JSON.stringify({ name: 'root', scripts: { build: 'tsc', test: 'vitest' } }));
+    writeFile(
+      proj,
+      'src/pkg/package.json',
+      JSON.stringify({ name: 'sub', scripts: { 'start:stdio': 'node s.js', 'start:sse': 'node sse.js' } }),
+    );
+    writeFile(proj, 'src/pkg/AGENTS.md', '# Sub package\n');
+    writeFile(proj, 'src/no-scripts/package.json', JSON.stringify({ name: 'empty' }));
+    writeFile(proj, 'src/broken/package.json', '{ not valid json');
+
+    const inv = scanRig({ projectRoot: proj, includeGlobal: false, homeDir: fakeHome });
+    expect(inv.scanTruncated).toBe(false);
+    expect(inv.hasPackageJson).toBe(true);
+    expect(inv.packageScripts).toEqual(['build', 'test']);
+    expect(inv.packageJsonScripts).toEqual([
+      { dir: '', scripts: ['build', 'test'] },
+      { dir: 'src/no-scripts', scripts: [] },
+      { dir: 'src/pkg', scripts: ['start:sse', 'start:stdio'] },
+    ]);
+  });
+
+  it('does not collect package.json scripts beyond the truncation cap', () => {
+    const fakeHome = makeTempDir('riglint-home-pkgcap-');
+    const proj = makeTempDir('riglint-pkgcap-');
+    writeFile(proj, 'package.json', JSON.stringify({ scripts: { build: 'tsc' } }));
+    for (let i = 0; i < MAX_PROJECT_FILES + 5; i++) {
+      writeFile(proj, `f-${String(i).padStart(4, '0')}.txt`, 'x');
+    }
+    const inv = scanRig({ projectRoot: proj, includeGlobal: false, homeDir: fakeHome });
+    expect(inv.scanTruncated).toBe(true);
+    // Root package.json is read independently and still present
+    expect(inv.packageJsonScripts?.some((e) => e.dir === '')).toBe(true);
+  }, 20000);
+
   it('does not let nested dependency or build artifacts consume project scan caps', () => {
     const fakeHome = makeTempDir('riglint-home-nested-ignore-');
     const proj = makeTempDir('riglint-nested-ignore-');

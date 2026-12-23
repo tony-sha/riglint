@@ -172,3 +172,137 @@ describe('Contradictions analyzer (RL-CON-01)', () => {
     expect(analyzeContradictions(filenames)).toHaveLength(0);
   });
 });
+
+describe('RL-CON-01 negation scope precision (v0.2.1 false-positive fixes)', () => {
+  function errorsFor(instructions: InstructionFile[]): ReturnType<typeof analyzeContradictions> {
+    return analyzeContradictions(makeInventory(instructions)).filter((f) => f.severity === 'error');
+  }
+
+  it('does not forbid a package manager when NOT governs a specific "tool run script" command', () => {
+    // FP class 1 (cline): positive "bun run compile", negated "NOT bun run build".
+    const cline = makeFile(
+      'CLAUDE.md',
+      '**Build**: `bun run compile` — NOT `bun run build`.',
+    );
+    expect(errorsFor([cline])).toHaveLength(0);
+
+    // The same clause paired with an explicit positive tool policy must stay clean.
+    const clineCross = [
+      cline,
+      makeFile('AGENTS.md', 'Always use bun for this project.', { agent: 'agents' }),
+    ];
+    expect(errorsFor(clineCross)).toHaveLength(0);
+  });
+
+  it('does not generalize "Do NOT run <pm> run <script> or <script>" to forbid(<pm>)', () => {
+    // FP class 2 (humanlayer): negated specific lint/format scripts.
+    const ban =
+      'Do NOT run `bun run lint` or `bun run format` directly unless you specifically need to read the warnings.';
+    const positive = 'Run `bun run typecheck` and `bun run test:learning` to validate changes.';
+    expect(errorsFor([makeFile('CLAUDE.md', `${ban}\n${positive}`)])).toHaveLength(0);
+    expect(
+      errorsFor([
+        makeFile('AGENTS.md', ban, { agent: 'agents' }),
+        makeFile('CLAUDE.md', positive),
+      ]),
+    ).toHaveLength(0);
+
+    // documenso: "Do not run npm run build" is a script-scoped ban.
+    const documenso = [
+      makeFile(
+        'AGENTS.md',
+        'npm run build - Build all packages.\n**Important:** Do not run `npm run build` to verify changes unless explicitly asked.',
+        { agent: 'agents' },
+      ),
+    ];
+    expect(errorsFor(documenso)).toHaveLength(0);
+  });
+
+  it('does not let a bare NOT over a script reference taint the package manager', () => {
+    // humanlayer learning-tests: "NOT part of bun run test" (NOT governs "part of").
+    const text =
+      'These tests are NOT part of `bun run test` or CI on purpose: there is no `test` script in this package.\n' +
+      'Run `bun run typecheck` before opening a PR.';
+    expect(errorsFor([makeFile('CLAUDE.md', text)])).toHaveLength(0);
+  });
+
+  it('does not forbid a runner when "do not" governs a different/elliptical object', () => {
+    // FP class 3 (modelcontextprotocol servers): pytest is the positive subject;
+    // trailing "do not" is elliptical and its object is the coverage suite.
+    const elliptical =
+      'Python servers use pytest for tests. `test`, `validate` and `uv run pytest` stay fast and do not.';
+    expect(errorsFor([makeFile('AGENTS.md', elliptical)])).toHaveLength(0);
+    expect(
+      errorsFor([
+        makeFile('AGENTS.md', elliptical, { agent: 'agents' }),
+        makeFile('CLAUDE.md', 'Always use pytest for Python.'),
+      ]),
+    ).toHaveLength(0);
+
+    // Design wording: "do not run the plain suite" dominates "the plain suite",
+    // not the pytest mention earlier in the sentence.
+    const otherObject =
+      'Python servers use pytest. The `uv run pytest` commands stay fast and do not run the plain suite.';
+    expect(errorsFor([makeFile('AGENTS.md', otherObject)])).toHaveLength(0);
+  });
+
+  it('does not bridge a negation across an em-dash into a positive tool clause', () => {
+    // FP class 4 (sst opencode): "Never edit or sync ... — run bun run ... catalog".
+    const opencode =
+      'Never edit or sync them by hand—run `bun run --cwd packages/ai catalog` (or `bun run catalog` in `packages/ai`).';
+    expect(errorsFor([makeFile('AGENTS.md', opencode)])).toHaveLength(0);
+    expect(
+      errorsFor([
+        makeFile('AGENTS.md', opencode, { agent: 'agents' }),
+        makeFile('CLAUDE.md', 'Run `cargo test` and `bun test` in packages/ai.'),
+      ]),
+    ).toHaveLength(0);
+  });
+
+  it('does not treat "do not apply to <pm>/ directory" as a package-manager ban', () => {
+    const text = 'These conventions do not apply to Rust code in `pnpm/` or `pnpr/`.';
+    expect(
+      errorsFor([
+        makeFile('AGENTS.md', text, { agent: 'agents' }),
+        makeFile('CLAUDE.md', 'Always use pnpm.'),
+      ]),
+    ).toHaveLength(0);
+  });
+
+  it('still emits forbid for direct bare tool bans and conflicts with a matching require', () => {
+    const directBans: Array<[string, string, string]> = [
+      ['Never use npm.', 'Always use npm.', 'npm'],
+      ['do not use pnpm', 'Always use pnpm', 'pnpm'],
+      ['禁止使用 yarn', 'Always use yarn', 'yarn'],
+      ['never run pytest', 'Use pytest', 'pytest'],
+      ['do not use jest', 'Always use jest', 'jest'],
+      ['Must not use vitest', 'Always use vitest', 'vitest'],
+    ];
+    for (const [ban, requirement, tool] of directBans) {
+      const findings = errorsFor([
+        makeFile('CLAUDE.md', ban),
+        makeFile('AGENTS.md', requirement, { agent: 'agents' }),
+      ]);
+      expect(findings, `${ban} vs ${requirement}`).toHaveLength(1);
+      expect(findings[0].message).toContain(tool);
+    }
+  });
+
+  it('still reports the two true contradiction classes', () => {
+    // Same-value require/forbid.
+    expect(
+      errorsFor([
+        makeFile('CLAUDE.md', 'Always use npm.'),
+        makeFile('AGENTS.md', 'Never use npm.', { agent: 'agents' }),
+      ]),
+    ).toHaveLength(1);
+
+    // Cross-value require/require.
+    expect(
+      errorsFor([
+        makeFile('CLAUDE.md', 'Always use pnpm.'),
+        makeFile('AGENTS.md', 'Always use npm.', { agent: 'agents' }),
+      ]),
+    ).toHaveLength(1);
+  });
+});

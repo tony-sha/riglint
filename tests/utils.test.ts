@@ -553,6 +553,106 @@ describe('frontmatter.ts', () => {
     expect(badQuote.hasFrontmatter).toBe(true);
     expect(badQuote.valid).toBe(false);
   });
+
+  it('folds multi-line plain scalar continuations into description/name (RL-SKL-01 precision)', () => {
+    // Empty value on the key line, deeper-indented prose continuation.
+    const emptyKey = parseFrontmatter(
+      [
+        '---',
+        'name: ci-reviewer',
+        'description:',
+        '  Reviews CI configuration and flags risky',
+        '  pipeline changes before merge.',
+        '  Use for every pull request.',
+        '---',
+        '# Body',
+      ].join('\n'),
+    );
+    expect(emptyKey.valid).toBe(true);
+    expect(emptyKey.data.description).toBe(
+      'Reviews CI configuration and flags risky pipeline changes before merge. Use for every pull request.',
+    );
+    expect(emptyKey.data.name).toBe('ci-reviewer');
+
+    // Inline text plus indented continuations.
+    const inline = parseFrontmatter(
+      [
+        '---',
+        'description: Runs the test suite',
+        '  across all packages and reports failures.',
+        '---',
+      ].join('\n'),
+    );
+    expect(inline.valid).toBe(true);
+    expect(inline.data.description).toBe(
+      'Runs the test suite across all packages and reports failures.',
+    );
+
+    // A blank line folds to a newline; two blank lines yield two newlines.
+    const blankOne = parseFrontmatter(
+      '---\ndescription:\n  line one\n\n  line three\n---\n',
+    );
+    expect(blankOne.valid).toBe(true);
+    expect(blankOne.data.description).toBe('line one\nline three');
+
+    const blankTwo = parseFrontmatter(
+      '---\ndescription:\n  line one\n\n\n  line four\n---\n',
+    );
+    expect(blankTwo.valid).toBe(true);
+    expect(blankTwo.data.description).toBe('line one\n\nline four');
+
+    // A blank line between inline text and its continuation inserts a newline.
+    const inlineBlank = parseFrontmatter(
+      '---\ndescription: Inline first\n\n  continuation after blank\n---\n',
+    );
+    expect(inlineBlank.valid).toBe(true);
+    expect(inlineBlank.data.description).toBe('Inline first\ncontinuation after blank');
+
+    // A same-indent sibling key terminates the continuation.
+    const sibling = parseFrontmatter(
+      '---\ndescription:\n  cont one\nname: demo\n---\n',
+    );
+    expect(sibling.valid).toBe(true);
+    expect(sibling.data.description).toBe('cont one');
+    expect(sibling.data.name).toBe('demo');
+
+    // URLs containing a colon without a following space are plain text.
+    const url = parseFrontmatter(
+      '---\ndescription: see http://example.com/a\n  and more\n---\n',
+    );
+    expect(url.valid).toBe(true);
+    expect(url.data.description).toBe('see http://example.com/a and more');
+
+    // Folded description still participates as a normal string field.
+    expect(typeof emptyKey.data.description).toBe('string');
+    expect((emptyKey.data.description as string).length).toBeGreaterThan(0);
+  });
+
+  it('keeps genuinely invalid continuation YAML invalid (RL-SKL-01 precision)', () => {
+    // A mapping colon inside a plain-scalar continuation is a syntax error.
+    const colonInContinuation = parseFrontmatter(
+      '---\ndescription:\n  plain first line\n  bad: colon line\n---\n',
+    );
+    expect(colonInContinuation.valid).toBe(false);
+
+    // Inline text followed by a deeper mapping entry is also illegal.
+    const inlineColon = parseFrontmatter(
+      '---\ndescription: inline start\n  bad: colon line\n---\n',
+    );
+    expect(inlineColon.valid).toBe(false);
+
+    // Tab-indented continuation remains illegal indentation.
+    const tabContinuation = parseFrontmatter(
+      '---\ndescription:\n\tline one\n\tline two\n---\n',
+    );
+    expect(tabContinuation.valid).toBe(false);
+
+    // Unclosed quote still invalid even with continuation lines.
+    const unclosedQuote = parseFrontmatter(
+      '---\ndescription: "unclosed\n  continuation\n---\n',
+    );
+    expect(unclosedQuote.valid).toBe(false);
+  });
 });
 
 describe('markdown.ts', () => {

@@ -233,7 +233,11 @@ describe('References analyzer (RL-REF-01..02)', () => {
     ]);
   });
 
-  it('suppresses bare inline code path checks when scanTruncated is true', () => {
+  it('suppresses both link and inline project-index checks when scanTruncated is true (v0.2.1)', () => {
+    // Contract change (L2 design): truncation suppresses ALL project-index
+    // dependent RL-REF-01, markdown links included. This previously expected
+    // the link finding to survive; the assertion was updated by the precision
+    // fix and is called out in the PR description / worker_done report.
     const inv = baseInventory({
       scanTruncated: true,
       instructions: [
@@ -241,8 +245,42 @@ describe('References analyzer (RL-REF-01..02)', () => {
       ],
     });
     const refs = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-01');
+    expect(refs).toHaveLength(0);
+  });
+
+  it('still reports missing path-shaped links and inline tokens when scan is complete', () => {
+    const inv = baseInventory({
+      scanTruncated: false,
+      instructions: [
+        makeInst('CLAUDE.md', 'See `src/not-scanned.ts` and [dead](docs/dead.md).'),
+      ],
+    });
+    const refs = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-01');
+    expect(refs).toHaveLength(2);
+    expect(refs.map((r) => r.evidence)).toEqual([
+      'docs/dead.md -> docs/dead.md',
+      'src/not-scanned.ts -> src/not-scanned.ts',
+    ]);
+  });
+
+  it('does not treat non-path markdown targets (e.g. literal URL) or bare dir names as refs', () => {
+    const inv = baseInventory({
+      existingRelPaths: ['package.json'],
+      instructions: [
+        makeInst(
+          'AGENTS.md',
+          [
+            'See [identifier and title](URL) for details.',
+            'The `tests/` and `__tests__/` directories hold specs.',
+            'Plain `docs` is a directory name, not a root path token.',
+            'A real missing link [dependabot](.github/dependabot.yml).',
+          ].join('\n'),
+        ),
+      ],
+    });
+    const refs = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-01');
     expect(refs).toHaveLength(1);
-    expect(refs[0].evidence).toContain('docs/dead.md');
+    expect(refs[0].evidence).toBe('.github/dependabot.yml -> .github/dependabot.yml');
   });
 
   it('flags missing npm/pnpm/yarn run scripts while skipping comments, built-ins, monorepo flags, and placeholders', () => {
@@ -271,6 +309,131 @@ describe('References analyzer (RL-REF-01..02)', () => {
     const scripts = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-02');
     expect(scripts).toHaveLength(2);
     expect(scripts.map((s) => s.evidence)).toEqual(['pnpm run missing:check', 'yarn run ghost-task']);
+  });
+
+  it('resolves scripts against the nearest package.json ancestor (monorepo subdir)', () => {
+    const inv = baseInventory({
+      hasPackageJson: true,
+      packageScripts: ['build', 'test'],
+      packageJsonScripts: [
+        { dir: '', scripts: ['build', 'test'] },
+        { dir: 'src/pkg', scripts: ['start:stdio', 'start:sse'] },
+      ],
+      existingRelPaths: ['package.json', 'src/pkg/package.json', 'src/pkg/AGENTS.md'],
+      instructions: [
+        makeInst(
+          'src/pkg/AGENTS.md',
+          'Run `npm run start:stdio` or `npm run start:sse` from this package.',
+          { relDir: 'src/pkg' },
+        ),
+        makeInst('AGENTS.md', 'Root only knows `npm run build` and `npm run test`.', { relDir: '' }),
+      ],
+    });
+    const scripts = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-02');
+    expect(scripts).toHaveLength(0);
+  });
+
+  it('reports a genuinely missing script in the nearest subpackage', () => {
+    const inv = baseInventory({
+      hasPackageJson: true,
+      packageScripts: ['build'],
+      packageJsonScripts: [
+        { dir: '', scripts: ['build'] },
+        { dir: 'src/pkg', scripts: ['start:stdio'] },
+      ],
+      existingRelPaths: ['package.json', 'src/pkg/package.json', 'src/pkg/AGENTS.md'],
+      instructions: [
+        makeInst(
+          'src/pkg/AGENTS.md',
+          'Use `npm run start:stdio` then `npm run start:missing`.',
+          { relDir: 'src/pkg' },
+        ),
+      ],
+    });
+    const scripts = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-02');
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0].locations[0].path).toBe('src/pkg/AGENTS.md');
+    expect(scripts[0].evidence).toBe('npm run start:missing');
+  });
+
+  it('walks upward to a parent package.json when the file dir has none', () => {
+    const inv = baseInventory({
+      hasPackageJson: true,
+      packageScripts: ['build', 'dev'],
+      packageJsonScripts: [{ dir: '', scripts: ['build', 'dev'] }],
+      existingRelPaths: ['package.json', 'docs/guide.md'],
+      instructions: [
+        makeInst('docs/guide.md', 'Run `npm run dev` and `npm run deploy`.', { relDir: 'docs' }),
+      ],
+    });
+    const scripts = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-02');
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0].evidence).toBe('npm run deploy');
+  });
+
+  it('does not report RL-REF-02 under truncation when the nearest package.json is unconfirmed', () => {
+    const inv = baseInventory({
+      scanTruncated: true,
+      hasPackageJson: true,
+      packageScripts: ['build'],
+      packageJsonScripts: [{ dir: '', scripts: ['build'] }],
+      // src/pkg/package.json is absent from the index because the walk truncated
+      existingRelPaths: ['package.json', 'src/pkg/AGENTS.md'],
+      instructions: [
+        makeInst('src/pkg/AGENTS.md', 'Run `npm run start:stdio`.', { relDir: 'src/pkg' }),
+      ],
+    });
+    const scripts = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-02');
+    expect(scripts).toHaveLength(0);
+  });
+
+  it('still reports RL-REF-02 for a confirmed nearest package.json under truncation', () => {
+    const inv = baseInventory({
+      scanTruncated: true,
+      hasPackageJson: true,
+      packageScripts: ['build'],
+      packageJsonScripts: [{ dir: '', scripts: ['build'] }, { dir: 'src/pkg', scripts: ['start'] }],
+      existingRelPaths: ['package.json', 'src/pkg/package.json', 'src/pkg/AGENTS.md'],
+      instructions: [
+        makeInst('src/pkg/AGENTS.md', 'Run `npm run start` then `npm run nope`.', { relDir: 'src/pkg' }),
+      ],
+    });
+    const scripts = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-02');
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0].evidence).toBe('npm run nope');
+  });
+
+  it('keeps legacy root-only RL-REF-02 behavior when packageJsonScripts is absent', () => {
+    const inv = baseInventory({
+      hasPackageJson: true,
+      packageScripts: ['build'],
+      existingRelPaths: ['package.json', 'src/pkg/AGENTS.md'],
+      instructions: [
+        makeInst('src/pkg/AGENTS.md', 'Run `npm run build` and `npm run sub-only`.', { relDir: 'src/pkg' }),
+      ],
+    });
+    expect(inv.packageJsonScripts).toBeUndefined();
+    const scripts = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-02');
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0].evidence).toBe('npm run sub-only');
+  });
+
+  it('keeps skill bundle-missing RL-REF-01 reports even when the project index is truncated', () => {
+    const inv = baseInventory({
+      scanTruncated: true,
+      skills: [
+        makeSkill({
+          name: 'tldraw-migrate',
+          path: '.agents/skills/tldraw-migrate/SKILL.md',
+          scope: 'project',
+          bodyContent: 'See [release notes](references/tldraw-releases.txt) and [url](URL).',
+          bundleFiles: [{ relPath: 'SKILL.md', kind: 'skill', bytes: 10, hash: 'h', truncated: false }],
+        }),
+      ],
+    });
+    const refs = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-01');
+    expect(refs).toHaveLength(1);
+    expect(refs[0].evidence).toContain('tldraw-releases.txt');
   });
 });
 
