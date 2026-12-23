@@ -1326,6 +1326,99 @@ describe('TOML triple-quoted argument parity', () => {
     expect(launchEntry?.env).toEqual({ A: 'abc"', B: 'abc""', C: "abc'", D: "abc''" });
   });
 
+  it('fails closed on six-quote command terminators without swallowing following args', () => {
+    const toml = [
+      '[mcp_servers.srv]',
+      'command = """abc""""""',
+      'args = ["x"]',
+      '',
+    ].join('\n');
+    const staticEntry = parseTomlMcpServers(toml).entries.find((entry) => entry.name === 'srv');
+    const launchEntry = parseTomlLaunchSpec(toml).get('srv');
+    expect(staticEntry).toBeDefined();
+    expect(launchEntry).toBeDefined();
+    expect(staticEntry?.commandDisplay).toBeNull();
+    expect(staticEntry?.argsCount).toBe(1);
+    expect(staticEntry?.configHash).toBe(stdioHash(null, ['x']));
+    expect(launchEntry?.command).toBeNull();
+    expect(launchEntry?.args).toEqual(['x']);
+    expect(staticEntry?.configHash).toBe(stdioHash(launchEntry?.command ?? null, launchEntry?.args ?? []));
+  });
+
+  it('fails closed on six-quote command terminators without merging multiline triple args', () => {
+    const toml = [
+      '[mcp_servers.srv]',
+      'command = """abc""""""',
+      'args = ["""',
+      'x"""]',
+      '',
+    ].join('\n');
+    const staticEntry = parseTomlMcpServers(toml).entries.find((entry) => entry.name === 'srv');
+    const launchEntry = parseTomlLaunchSpec(toml).get('srv');
+    expect(staticEntry).toBeDefined();
+    expect(launchEntry).toBeDefined();
+    expect(staticEntry?.commandDisplay).toBeNull();
+    expect(staticEntry?.argsCount).toBe(1);
+    expect(staticEntry?.configHash).toBe(stdioHash(null, ['x']));
+    expect(launchEntry?.command).toBeNull();
+    expect(launchEntry?.args).toEqual(['x']);
+    expect(staticEntry?.configHash).toBe(stdioHash(launchEntry?.command ?? null, launchEntry?.args ?? []));
+  });
+
+  it('fails closed on six-quote array elements in both parsers', () => {
+    for (const argsLine of ['args = ["""a""""""b"""]', 'args = ["""abc""""""]']) {
+      const toml = [
+        '[mcp_servers.srv]',
+        `command = ${JSON.stringify(NODE)}`,
+        argsLine,
+        '',
+      ].join('\n');
+      const staticEntry = parseTomlMcpServers(toml).entries.find((entry) => entry.name === 'srv');
+      const launchEntry = parseTomlLaunchSpec(toml).get('srv');
+      expect(staticEntry).toBeDefined();
+      expect(launchEntry).toBeDefined();
+      expect(staticEntry?.argsCount).toBe(0);
+      expect(staticEntry?.configHash).toBe(stdioHash(NODE, []));
+      expect(launchEntry?.command).toBe(NODE);
+      expect(launchEntry?.args).toEqual([]);
+    }
+  });
+
+  it('drops six-quote inline env values in the launch parser', () => {
+    const toml = [
+      '[mcp_servers.srv]',
+      `command = ${JSON.stringify(NODE)}`,
+      'env = { A = """abc"""""" }',
+      '',
+    ].join('\n');
+    const launchEntry = parseTomlLaunchSpec(toml).get('srv');
+    expect(launchEntry?.command).toBe(NODE);
+    expect(launchEntry?.env).toEqual({});
+  });
+
+  it('fails closed on six-quote triple-single command and env values', () => {
+    const commandToml = [
+      '[mcp_servers.srv]',
+      "command = '''abc''''''",
+      'args = ["x"]',
+      '',
+    ].join('\n');
+    const staticEntry = parseTomlMcpServers(commandToml).entries.find((entry) => entry.name === 'srv');
+    const launchEntry = parseTomlLaunchSpec(commandToml).get('srv');
+    expect(staticEntry?.commandDisplay).toBeNull();
+    expect(staticEntry?.argsCount).toBe(1);
+    expect(launchEntry?.command).toBeNull();
+    expect(launchEntry?.args).toEqual(['x']);
+
+    const envToml = [
+      '[mcp_servers.srv]',
+      `command = ${JSON.stringify(NODE)}`,
+      "env = { A = '''abc'''''' }",
+      '',
+    ].join('\n');
+    expect(parseTomlLaunchSpec(envToml).get('srv')?.env).toEqual({});
+  });
+
   it('probes a codex TOML server whose triple-quoted args contain quotes, apostrophes, and brackets', async () => {
     const dir = freshDir('probe-codex-triple-args');
     const codexHome = join(dir, 'codex');

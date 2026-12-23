@@ -92,7 +92,11 @@ function tripleQuoteRunLength(text: string, start: number, quote: '"' | "'"): nu
   return run;
 }
 
-function findTripleClose(text: string, start: number, delim: '"""' | "'''"): number {
+function scanTripleClose(
+  text: string,
+  start: number,
+  delim: '"""' | "'''",
+): { close: number; invalid: boolean } {
   const isDouble = delim === '"""';
   const quote = isDouble ? '"' : "'";
   for (let i = start; i < text.length; i++) {
@@ -102,10 +106,15 @@ function findTripleClose(text: string, start: number, delim: '"""' | "'''"): num
     }
     if (text[i] !== quote) continue;
     const run = tripleQuoteRunLength(text, i, quote);
-    if (run >= 3 && run <= 5) return i + run - 3;
+    if (run > 5) return { close: -1, invalid: true };
+    if (run >= 3 && run <= 5) return { close: i + run - 3, invalid: false };
     i += run - 1;
   }
-  return -1;
+  return { close: -1, invalid: false };
+}
+
+function findTripleClose(text: string, start: number, delim: '"""' | "'''"): number {
+  return scanTripleClose(text, start, delim).close;
 }
 
 function parseTableSegments(headerInner: string): string[] | null {
@@ -236,6 +245,7 @@ function consumeBalanced(
   let inDouble = false;
   let inTripleSingle = false;
   let inTripleDouble = false;
+  let invalid = false;
 
   const scan = (s: string, offset: number): number => {
     for (let i = offset; i < s.length; i++) {
@@ -245,6 +255,10 @@ function consumeBalanced(
           i++;
         } else if (ch === '"') {
           const run = tripleQuoteRunLength(s, i, '"');
+          if (run > 5) {
+            invalid = true;
+            return -1;
+          }
           if (run >= 3 && run <= 5) inTripleDouble = false;
           i += run - 1;
         }
@@ -253,6 +267,10 @@ function consumeBalanced(
       if (inTripleSingle) {
         if (ch === "'") {
           const run = tripleQuoteRunLength(s, i, "'");
+          if (run > 5) {
+            invalid = true;
+            return -1;
+          }
           if (run >= 3 && run <= 5) inTripleSingle = false;
           i += run - 1;
         }
@@ -303,14 +321,14 @@ function consumeBalanced(
   };
 
   let closePos = scan(buf, 0);
-  while (closePos === -1 && depth > 0 && lineIdx + 1 < lines.length) {
+  while (closePos === -1 && !invalid && depth > 0 && lineIdx + 1 < lines.length) {
     lineIdx++;
     const prevLen = buf.length + 1;
     buf += '\n' + lines[lineIdx];
     closePos = scan(buf, prevLen);
   }
 
-  if (depth !== 0 || closePos === -1) {
+  if (invalid || depth !== 0 || closePos === -1) {
     return { raw: '', nextLine: lineIdx + 1, ok: false };
   }
   return { raw: buf.slice(0, closePos + 1), nextLine: lineIdx + 1, ok: true };
@@ -329,23 +347,24 @@ function consumeTripleString(
   else if (combined === '') trimFirstLineBreak = true;
   let lineIdx = startLine;
 
-  let closeIdx = findTripleClose(combined, 0, delim);
-  while (closeIdx === -1 && lineIdx + 1 < lines.length) {
+  let scan = scanTripleClose(combined, 0, delim);
+  while (scan.close === -1 && !scan.invalid && lineIdx + 1 < lines.length) {
     lineIdx++;
     if (trimFirstLineBreak) {
       combined += lines[lineIdx];
       trimFirstLineBreak = false;
-      closeIdx = findTripleClose(combined, 0, delim);
+      scan = scanTripleClose(combined, 0, delim);
     } else {
       const prevLen = combined.length + 1;
       combined += '\n' + lines[lineIdx];
-      closeIdx = findTripleClose(combined, prevLen, delim);
+      scan = scanTripleClose(combined, prevLen, delim);
     }
   }
 
-  if (closeIdx === -1) {
+  if (scan.invalid || scan.close === -1) {
     return { value: '', nextLine: lineIdx + 1, ok: false };
   }
+  const closeIdx = scan.close;
   const inner = combined.slice(0, closeIdx);
   return {
     value: isDouble ? unescapeBasicString(inner) : inner,

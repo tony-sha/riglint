@@ -213,6 +213,7 @@ function isValueComplete(text: string): boolean {
         i++;
       } else if (ch === '"') {
         const run = tripleQuoteRunLength(text, i, '"');
+        if (run > 5) return true;
         if (run >= 3 && run <= 5) tripleDouble = false;
         i += run - 1;
       }
@@ -221,6 +222,7 @@ function isValueComplete(text: string): boolean {
     if (tripleSingle) {
       if (ch === "'") {
         const run = tripleQuoteRunLength(text, i, "'");
+        if (run > 5) return true;
         if (run >= 3 && run <= 5) tripleSingle = false;
         i += run - 1;
       }
@@ -298,6 +300,7 @@ function findTripleClose(text: string, start: number, delim: '"""' | "'''"): num
     }
     if (text[i] !== quote) continue;
     const run = tripleQuoteRunLength(text, i, quote);
+    if (run > 5) return -1;
     if (run >= 3 && run <= 5) return i + run - 3;
     i += run - 1;
   }
@@ -361,6 +364,7 @@ function parseStringArray(text: string): string[] {
         i++;
       } else if (ch === '"') {
         const run = tripleQuoteRunLength(text, i, '"');
+        if (run > 5) return [];
         if (run >= 3 && run <= 5) inTripleDouble = false;
         i += run - 1;
       }
@@ -369,6 +373,7 @@ function parseStringArray(text: string): string[] {
     if (inTripleSingle) {
       if (ch === "'") {
         const run = tripleQuoteRunLength(text, i, "'");
+        if (run > 5) return [];
         if (run >= 3 && run <= 5) inTripleSingle = false;
         i += run - 1;
       }
@@ -471,6 +476,7 @@ function parseInlineStringTable(text: string): Record<string, string> {
         i++;
       } else if (ch === '"') {
         const run = tripleQuoteRunLength(text, i, '"');
+        if (run > 5) return {};
         if (run >= 3 && run <= 5) inTripleDouble = false;
         i += run - 1;
       }
@@ -479,6 +485,7 @@ function parseInlineStringTable(text: string): Record<string, string> {
     if (inTripleSingle) {
       if (ch === "'") {
         const run = tripleQuoteRunLength(text, i, "'");
+        if (run > 5) return {};
         if (run >= 3 && run <= 5) inTripleSingle = false;
         i += run - 1;
       }
@@ -531,6 +538,7 @@ function parseInlineStringTable(text: string): Record<string, string> {
       }
       if (ch === '"') {
         const run = tripleQuoteRunLength(inner, i, '"');
+        if (run > 5) return {};
         buf += inner.slice(i, i + run);
         i += run - 1;
         if (run >= 3 && run <= 5) td = false;
@@ -542,6 +550,7 @@ function parseInlineStringTable(text: string): Record<string, string> {
     if (ts) {
       if (ch === "'") {
         const run = tripleQuoteRunLength(inner, i, "'");
+        if (run > 5) return {};
         buf += inner.slice(i, i + run);
         i += run - 1;
         if (run >= 3 && run <= 5) ts = false;
