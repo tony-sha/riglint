@@ -26,6 +26,50 @@ import { shortHash, TOKEN_ESTIMATOR_VERSION } from '../utils/index.js';
 const SERVER_REF_RE = /^[0-9a-f]{12}$/;
 const CONFIG_HASH_RE = /^[0-9a-f]{64}$/;
 const ESTIMATOR_RE = /^[A-Za-z0-9._-]+$/;
+const PROBED_AT_RE =
+  /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,3}))?(Z|[+-][0-9]{2}:[0-9]{2})$/;
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    return leap ? 29 : 28;
+  }
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
+// Strict ISO 8601 subset: YYYY-MM-DDTHH:mm:ss[.SSS](Z|±HH:mm), real calendar
+// dates only, no Date.parse roll-over or natural-language parsing.
+function parseProbedAtMs(raw: string): number | null {
+  if (raw.length < 1 || raw.length > MAX_MCP_MEASUREMENT_PROBED_AT_LEN) return null;
+  const match = PROBED_AT_RE.exec(raw);
+  if (match === null) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const fraction = match[7] ?? '';
+  const zone = match[8]!;
+  if (month < 1 || month > 12) return null;
+  if (day < 1 || day > daysInMonth(year, month)) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  const millisecond = fraction.length === 0 ? 0 : Number(fraction.padEnd(3, '0'));
+  let offsetMs = 0;
+  if (zone !== 'Z') {
+    const offsetHour = Number(zone.slice(1, 3));
+    const offsetMinute = Number(zone.slice(4, 6));
+    if (offsetHour > 23 || offsetMinute > 59) return null;
+    const sign = zone[0] === '+' ? 1 : -1;
+    offsetMs = sign * (offsetHour * 60 + offsetMinute) * 60000;
+  }
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, millisecond);
+  const utcMs = date.getTime();
+  if (!Number.isFinite(utcMs)) return null;
+  return utcMs - offsetMs;
+}
 
 const TRANSPORT_SET: ReadonlySet<string> = new Set(MCP_MEASUREMENT_TRANSPORTS);
 const FAILURE_CODE_SET: ReadonlySet<string> = new Set(MCP_MEASUREMENT_FAILURE_CODES);
@@ -102,12 +146,7 @@ function readRecord(value: unknown): McpMeasurementRecord {
   let probedAt: string | undefined;
   if (hasOwn(obj, 'probedAt') && obj.probedAt !== undefined) {
     const rawProbedAt = obj.probedAt;
-    if (
-      typeof rawProbedAt !== 'string' ||
-      rawProbedAt.length < 1 ||
-      rawProbedAt.length > MAX_MCP_MEASUREMENT_PROBED_AT_LEN ||
-      !Number.isFinite(Date.parse(rawProbedAt))
-    ) {
+    if (typeof rawProbedAt !== 'string' || parseProbedAtMs(rawProbedAt) === null) {
       invalid();
     }
     probedAt = rawProbedAt;
@@ -312,8 +351,8 @@ export function applyMcpMeasurements(input: ApplyMcpMeasurementsInput): McpMeasu
               allHaveTime = false;
               break;
             }
-            const ms = Date.parse(r.probedAt);
-            if (!Number.isFinite(ms) || times.has(ms)) {
+            const ms = parseProbedAtMs(r.probedAt);
+            if (ms === null || times.has(ms)) {
               allHaveTime = false;
               break;
             }
@@ -321,10 +360,10 @@ export function applyMcpMeasurements(input: ApplyMcpMeasurementsInput): McpMeasu
           }
           if (allHaveTime) {
             let newest = okRecords[0];
-            let newestMs = Date.parse(newest.probedAt as string);
+            let newestMs = parseProbedAtMs(newest.probedAt as string);
             for (let i = 1; i < okRecords.length; i++) {
-              const ms = Date.parse(okRecords[i].probedAt as string);
-              if (ms > newestMs) {
+              const ms = parseProbedAtMs(okRecords[i].probedAt as string);
+              if (ms !== null && (newestMs === null || ms > newestMs)) {
                 newest = okRecords[i];
                 newestMs = ms;
               }

@@ -529,6 +529,70 @@ describe('scan --measurements CLI', () => {
     ]);
   });
 
+  it('accepts legal probedAt variants and rejects invalid timestamps atomically with fixed errors', async () => {
+    const probedAtPath = path.join(tmpRoot, 'scan-probedat.json');
+    const validProbedAt = [
+      '2026-01-02T03:04:05.000Z',
+      '2026-01-02T03:04:05+08:00',
+      '2026-01-02T03:04:05Z',
+      '2026-01-02T03:04:05.123-05:30',
+    ];
+    for (const probedAt of validProbedAt) {
+      writeMeasurementFile(probedAtPath, [{ ...effectiveRecord, probedAt }]);
+      const result = await execCli([
+        'scan',
+        projectDir,
+        '--measurements',
+        probedAtPath,
+        '--json',
+        '--deterministic',
+        '--lang',
+        'en',
+      ]);
+      expect(result.code).toBe(0);
+      expect(result.stderr).toBe('');
+      const report = JSON.parse(result.stdout) as {
+        contextTax: {
+          effectiveMcpTokens: number;
+          mcpMeasurement: { servers: Array<{ probedAt?: string; source: string }> };
+        };
+      };
+      expect(report.contextTax.effectiveMcpTokens).toBe(8047);
+      expect(report.contextTax.mcpMeasurement.servers[0]).toMatchObject({
+        source: 'measured',
+        probedAt,
+      });
+    }
+
+    const invalidProbedAt = [
+      '1',
+      'Jan 1 2020',
+      '2026-01-02 03:04:05',
+      '2026-01-02T03:04:05',
+      '2026-02-30T00:00:00Z',
+      '2026-13-01T00:00:00Z',
+      '2026-01-01T24:00:00Z',
+      '2026-01-01T00:00:00+24:00',
+      '2026-01-02',
+      `2026-01-02T03:04:05.000Z${' '.repeat(50)}`,
+    ];
+    for (const probedAt of invalidProbedAt) {
+      writeMeasurementFile(probedAtPath, [effectiveRecord, { ...effectiveRecord, probedAt }]);
+      const result = await execCli([
+        'scan',
+        projectDir,
+        '--measurements',
+        probedAtPath,
+        '--json',
+        '--deterministic',
+      ]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toBe('riglint: MEASUREMENTS_INVALID\n');
+      assertNoLeak(result.stderr, [probedAt, probedAtPath, tmpRoot, projectDir]);
+    }
+  });
+
   it('rejects --measurements on trace and invalid measurement files with fixed codes', async () => {
     const tracePath = path.join(tmpRoot, 'empty-trace.jsonl');
     fs.writeFileSync(tracePath, '', 'utf8');

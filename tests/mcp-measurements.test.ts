@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   MeasurementInputError,
@@ -198,6 +201,69 @@ describe('measurement validators', () => {
       expect((caught as Error).message).not.toContain('secret-path');
     }
     expect(() => validateMcpMeasurementRecords('nope')).toThrow(MeasurementInputError);
+  });
+
+  it('strictly validates probedAt ISO 8601 and rejects an entire file atomically', () => {
+    const validProbedAt = [
+      '2026-01-02T03:04:05.000Z',
+      '2026-01-02T03:04:05Z',
+      '2026-01-02T03:04:05.1Z',
+      '2026-01-02T03:04:05.12Z',
+      '2026-01-02T03:04:05+08:00',
+      '2026-01-02T03:04:05-05:30',
+      '2026-01-02T03:04:05.123+08:00',
+      '2024-02-29T23:59:59Z',
+    ];
+    for (const probedAt of validProbedAt) {
+      expect(validateMcpMeasurementRecords([{ ...validRecord, probedAt }])[0]!.probedAt).toBe(probedAt);
+    }
+
+    const invalidProbedAt = [
+      '',
+      '1',
+      '0',
+      '2020',
+      '2026-01',
+      'Jan 1 2020',
+      '2026-01-02',
+      '2026-01-02 03:04:05',
+      '2026-01-02T03:04:05',
+      '2026-02-30T00:00:00Z',
+      '2026-02-29T00:00:00Z',
+      '2026-13-01T00:00:00Z',
+      '2026-00-01T00:00:00Z',
+      '2026-01-00T00:00:00Z',
+      '2026-04-31T00:00:00Z',
+      '2026-01-01T24:00:00Z',
+      '2026-01-01T00:60:00Z',
+      '2026-01-01T00:00:60Z',
+      '2026-01-01T00:00:00+24:00',
+      '2026-01-01T00:00:00+08:60',
+      '2026-01-01T00:00:00+0800',
+      '2026-01-01T00:00:00z',
+      '2026-01-01T00:00:00.1234Z',
+      '2026-01-01T00:00:00.000Z ',
+      `2026-01-01T00:00:00.000Z${' '.repeat(50)}`,
+      'x'.repeat(65),
+    ];
+    for (const probedAt of invalidProbedAt) {
+      let caught: unknown;
+      try {
+        validateMcpMeasurementRecords([{ ...validRecord, probedAt }]);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(MeasurementInputError);
+      expect((caught as MeasurementInputError).code).toBe('MEASUREMENTS_INVALID');
+      expect((caught as Error).message).toBe('Invalid MCP measurement input.');
+    }
+
+    expect(() =>
+      validateMcpMeasurementFile({
+        schemaVersion: '1.0',
+        records: [validRecord, { ...validRecord, probedAt: '2026-02-30T00:00:00Z' }],
+      }),
+    ).toThrow(expect.objectContaining({ code: 'MEASUREMENTS_INVALID' }));
   });
 
   it('enforces the 1,000 record limit without partial application', () => {
@@ -437,6 +503,29 @@ describe('matching, effective tax and scores', () => {
     expect(failedOnly.contextTax.mcpMeasurement?.servers[0].source).toBe('static_probe_failed');
   });
 
+  it('compares probedAt by actual instant across offsets and keeps equal instants ambiguous', () => {
+    const sOrder = makeMcp('offset-order');
+    const sAmbig = makeMcp('offset-ambiguous');
+    const inv = baseInventory({ mcpServers: [sOrder, sAmbig] });
+    const records: McpMeasurementRecord[] = [
+      makeRecord(sOrder, { schemaTokenEstimate: 111, probedAt: '2026-01-02T10:00:00+08:00' }),
+      makeRecord(sOrder, { schemaTokenEstimate: 222, probedAt: '2026-01-02T03:00:00Z' }),
+      makeRecord(sAmbig, { schemaTokenEstimate: 333, probedAt: '2026-01-02T03:00:00Z' }),
+      makeRecord(sAmbig, { schemaTokenEstimate: 444, probedAt: '2026-01-02T05:00:00+02:00' }),
+    ];
+    const result = audit(inv, records);
+    const ms = result.contextTax.mcpMeasurement!;
+    expect(ms.measuredServers).toBe(1);
+    expect(ms.ambiguousRecords).toBe(1);
+    const byRef = new Map(ms.servers.map((s) => [s.serverRef, s]));
+    expect(byRef.get(refFor(sOrder))).toMatchObject({
+      source: 'measured',
+      measuredTokens: 222,
+      probedAt: '2026-01-02T03:00:00Z',
+    });
+    expect(byRef.get(refFor(sAmbig))?.source).toBe('static_ambiguous_duplicate');
+  });
+
   it('applies custom mcpTokensPerServer only to unmeasured servers', () => {
     const servers = [makeMcp('a'), makeMcp('b'), makeMcp('c')];
     const inv = baseInventory({ mcpServers: servers });
@@ -658,6 +747,91 @@ describe('outputs, redaction and MCP integration', () => {
     expect(tiny.contextTax.mcpMeasurement.servers).toBeUndefined();
   });
 
+  it('keeps every mcpMeasurement.servers entry through normal 18 KiB compaction', () => {
+    const servers = Array.from({ length: 50 }, (_, i) => makeMcp(`server-${i}`));
+    const inv = baseInventory({ mcpServers: servers });
+    const report = audit(inv, [makeRecord(servers[0])]);
+    const fullServers = report.contextTax.mcpMeasurement!.servers;
+    const payload = {
+      findings: Array.from({ length: 200 }, (_, i) => ({ id: `f${i}`, pad: 'x'.repeat(80) })),
+      score: report.score,
+      contextTax: report.contextTax,
+    };
+    expect(Buffer.byteLength(JSON.stringify(payload), 'utf8')).toBeGreaterThan(18 * 1024);
+
+    const out = compactToolPayload(payload);
+    expect(Buffer.byteLength(out, 'utf8')).toBeLessThanOrEqual(18 * 1024);
+    const compact = JSON.parse(out) as {
+      truncated?: boolean;
+      findings?: unknown[];
+      contextTax: {
+        mcpMeasurement: {
+          enabledServers: number;
+          servers: Array<{ serverRef: string }>;
+        };
+      };
+    };
+    expect(compact.truncated).toBe(true);
+    expect(compact.findings!.length).toBeLessThan(200);
+    expect(compact.contextTax.mcpMeasurement.enabledServers).toBe(50);
+    expect(compact.contextTax.mcpMeasurement.servers).toEqual(fullServers);
+    expect(compact.contextTax.mcpMeasurement.servers).toHaveLength(50);
+  });
+
+  it('uses fallback instead of slicing servers when servers alone exceed 18 KiB', () => {
+    const servers = Array.from({ length: 150 }, (_, i) => makeMcp(`big-${i}`));
+    const inv = baseInventory({ mcpServers: servers });
+    const report = audit(inv, [makeRecord(servers[0])]);
+    const fullServers = report.contextTax.mcpMeasurement!.servers;
+    expect(Buffer.byteLength(JSON.stringify(fullServers), 'utf8')).toBeGreaterThan(18 * 1024);
+    const payload = {
+      findings: [],
+      score: report.score,
+      contextTax: report.contextTax,
+    };
+
+    const out = compactToolPayload(payload);
+    expect(Buffer.byteLength(out, 'utf8')).toBeLessThanOrEqual(18 * 1024);
+    const compact = JSON.parse(out) as {
+      truncated?: boolean;
+      note?: string;
+      score: { total: number; staticTotal: number; staticGrade: string };
+      contextTax: {
+        effectiveMcpTokens: number;
+        effectiveTotalStartupTokens: number;
+        mcpMeasurement: {
+          coverage: string;
+          enabledServers: number;
+          measuredServers: number;
+          staticMcpTokens: number;
+          staticTotalStartupTokens: number;
+          effectiveMcpTokens: number;
+          effectiveTotalStartupTokens: number;
+          servers: unknown[];
+        };
+      };
+    };
+    expect(compact.truncated).toBe(true);
+    expect(compact.note).toContain('18 KiB');
+    expect(compact.contextTax.mcpMeasurement.servers).toEqual([]);
+    expect(compact.score.total).toBe(report.score.total);
+    expect(compact.score.staticTotal).toBe(report.score.staticTotal);
+    expect(compact.score.staticGrade).toBe(report.score.staticGrade);
+    expect(compact.score.staticTotal).toBeDefined();
+    expect(compact.score.staticGrade).toBeDefined();
+    expect(compact.contextTax.effectiveMcpTokens).toBe(8047 + 149 * 1800);
+    expect(compact.contextTax.effectiveTotalStartupTokens).toBe(8047 + 149 * 1800);
+    expect(compact.contextTax.mcpMeasurement).toMatchObject({
+      coverage: 'partial',
+      enabledServers: 150,
+      measuredServers: 1,
+      staticMcpTokens: 150 * 1800,
+      staticTotalStartupTokens: 150 * 1800,
+      effectiveMcpTokens: 8047 + 149 * 1800,
+      effectiveTotalStartupTokens: 8047 + 149 * 1800,
+    });
+  });
+
   it('MCP tools accept measurements and return effective fields; invalid input does not audit', () => {
     const runtime = createRiglintMcpRuntime({
       cwd: '/workspace/demo',
@@ -667,10 +841,25 @@ describe('outputs, redaction and MCP integration', () => {
     const defs = runtime.tools.filter((t) => t.name === 'riglint_audit' || t.name === 'riglint_context_tax');
     for (const def of defs) {
       const props = def.inputSchema.properties as Record<string, unknown>;
-      const measurements = props.measurements as { type: string; items: { additionalProperties: boolean } };
+      const measurements = props.measurements as {
+        type: string;
+        items: {
+          additionalProperties: boolean;
+          properties: { probedAt: { format?: string; pattern?: string; maxLength?: number } };
+        };
+      };
       expect(measurements.type).toBe('array');
       expect(measurements.items.additionalProperties).toBe(false);
       expect(def.inputSchema.additionalProperties).toBe(false);
+      expect(measurements.items.properties.probedAt.format).toBe('date-time');
+      expect(measurements.items.properties.probedAt.maxLength).toBe(64);
+      const pattern = new RegExp(measurements.items.properties.probedAt.pattern!);
+      expect(pattern.test('2026-01-02T03:04:05.000Z')).toBe(true);
+      expect(pattern.test('2026-01-02T03:04:05+08:00')).toBe(true);
+      expect(pattern.test('2026-01-02T03:04:05Z')).toBe(true);
+      expect(pattern.test('Jan 1 2020')).toBe(false);
+      expect(pattern.test('2026-01-02 03:04:05')).toBe(false);
+      expect(pattern.test('2026-01-02T03:04:05')).toBe(false);
     }
     const invalid = runtime.callTool('riglint_audit', {
       measurements: [{ serverRef: 'bad', extra: 'SECRET_VALUE' }],
@@ -679,6 +868,76 @@ describe('outputs, redaction and MCP integration', () => {
     const text = invalid.content.map((c) => c.text).join('\n');
     expect(text).toContain('MEASUREMENTS_INVALID');
     expect(text).not.toContain('SECRET_VALUE');
+  });
+
+  it('MCP tools accept legal probedAt forms and reject invalid timestamps before auditing', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'riglint-mcp-probedat-'));
+    const home = path.join(dir, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '# Fixture\n\nKeep it simple.\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, '.mcp.json'),
+      JSON.stringify({ mcpServers: { demo: { command: '/usr/bin/node', args: ['server.js'] } } }),
+      'utf8',
+    );
+    try {
+      const id = shortHash('project:claude:.mcp.json:demo');
+      const record = {
+        serverRef: shortHash(`mcp:${id}`),
+        configHash: sha256Hex(JSON.stringify({ cmd: '/usr/bin/node', args: ['server.js'], urlOriginPath: null })),
+        transport: 'stdio',
+        ok: true,
+        toolCount: 2,
+        schemaTokenEstimate: 4321,
+        tokenEstimatorVersion: TOKEN_ESTIMATOR_VERSION,
+      };
+      const runtime = createRiglintMcpRuntime({ cwd: dir, homeDir: home, env: { HOME: home } });
+      for (const probedAt of ['2026-01-02T03:04:05.000Z', '2026-01-02T03:04:05+08:00', '2026-01-02T03:04:05Z']) {
+        const res = runtime.callTool('riglint_context_tax', {
+          targetDir: dir,
+          projectOnly: true,
+          deterministic: true,
+          measurements: [{ ...record, probedAt }],
+        });
+        expect(res.isError).not.toBe(true);
+        const payload = JSON.parse(res.content[0].text) as {
+          contextTax: {
+            effectiveMcpTokens: number;
+            mcpMeasurement: { servers: Array<{ probedAt?: string; source: string }> };
+          };
+        };
+        expect(payload.contextTax.effectiveMcpTokens).toBe(4321);
+        expect(payload.contextTax.mcpMeasurement.servers[0]).toMatchObject({
+          source: 'measured',
+          probedAt,
+        });
+      }
+      const invalidProbedAt = [
+        '1',
+        'Jan 1 2020',
+        '2026-01-02 03:04:05',
+        '2026-01-02T03:04:05',
+        '2026-02-30T00:00:00Z',
+        '2026-13-01T00:00:00Z',
+        '2026-01-01T24:00:00Z',
+        '2026-01-01T00:00:00+24:00',
+        '2026-01-02',
+        `2026-01-02T03:04:05.000Z${' '.repeat(50)}`,
+      ];
+      for (const probedAt of invalidProbedAt) {
+        const res = runtime.callTool('riglint_audit', {
+          targetDir: dir,
+          projectOnly: true,
+          deterministic: true,
+          measurements: [{ ...record, probedAt }],
+        });
+        expect(res.isError).toBe(true);
+        expect(res.content[0].text).toBe('MEASUREMENTS_INVALID: Invalid MCP measurement input.');
+        expect(res.content[0].text).not.toContain(probedAt);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('keeps trace baseline fingerprint independent of measurements', () => {

@@ -95,7 +95,14 @@ const MCP_MEASUREMENT_RECORD_SCHEMA: Record<string, unknown> = Object.freeze({
       maximum: MAX_MCP_MEASUREMENT_SCHEMA_TOKENS,
     },
     tokenEstimatorVersion: { type: 'string', minLength: 1, maxLength: 32, pattern: '^[A-Za-z0-9._-]+$' },
-    probedAt: { type: 'string', minLength: 1, maxLength: 64 },
+    probedAt: {
+      type: 'string',
+      format: 'date-time',
+      pattern:
+        '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,3})?(Z|[+-][0-9]{2}:[0-9]{2})$',
+      minLength: 1,
+      maxLength: 64,
+    },
     failureCode: {
       type: 'string',
       enum: ['timeout', 'spawn_error', 'protocol_error', 'tool_error', 'unsupported_transport', 'unknown'],
@@ -330,17 +337,9 @@ export function compactToolPayload(
   }
 
   const work: Record<string, unknown> = { ...payload };
-  const taxObj = asRecord(work.contextTax);
-  let mcpMeasurementClone: Record<string, unknown> | null = null;
-  let measurementServers: unknown[] | null = null;
-  if (taxObj !== null) {
-    const measurementObj = asRecord(taxObj.mcpMeasurement);
-    if (measurementObj !== null && Array.isArray(measurementObj.servers)) {
-      measurementServers = cloneCompactArray(measurementObj.servers as unknown[]);
-      mcpMeasurementClone = { ...measurementObj, servers: measurementServers };
-      work.contextTax = { ...taxObj, mcpMeasurement: mcpMeasurementClone };
-    }
-  }
+  // Normal 18 KiB compaction trims only top-level arrays. Per-server
+  // mcpMeasurement.servers details stay intact unless the payload still does
+  // not fit after all top-level arrays are exhausted and the fallback runs.
   const arrayKeys: Array<{ key: string; totalKey: string }> = [
     { key: 'findings', totalKey: 'totalFindings' },
     { key: 'collisions', totalKey: 'totalCollisions' },
@@ -375,21 +374,12 @@ export function compactToolPayload(
         largestKey = key;
       }
     }
-    if (measurementServers !== null && measurementServers.length > largestLen) {
-      largestLen = measurementServers.length;
-      largestKey = '__mcpMeasurementServers';
-    }
     if (!largestKey || largestLen === 0) {
       break;
     }
     const nextLen = largestLen > 1 ? Math.floor(largestLen / 2) : 0;
-    if (largestKey === '__mcpMeasurementServers') {
-      measurementServers = measurementServers!.slice(0, nextLen);
-      mcpMeasurementClone!.servers = measurementServers;
-    } else {
-      const arr = work[largestKey] as unknown[];
-      work[largestKey] = arr.slice(0, nextLen);
-    }
+    const arr = work[largestKey] as unknown[];
+    work[largestKey] = arr.slice(0, nextLen);
   }
 
   // Final guaranteed-valid JSON fallback if metadata alone was oversized
