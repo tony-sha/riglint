@@ -41,6 +41,7 @@ const MAX_TOOLS = 10_000;
 const MAX_TOOLS_BYTES = 16 * 1024 * 1024;
 const SIGKILL_GRACE_MS = 500;
 const EXIT_GRACE_MS = 1_000;
+const NATURAL_EXIT_GRACE_MS = 100;
 
 type RuntimeFailureCode = 'timeout' | 'spawn_error' | 'protocol_error';
 type MalformedStdout = { raw: string; kind: 'malformed_json' | 'framing' };
@@ -169,6 +170,8 @@ async function runProtocol(params: RunProtocolParams): Promise<ProbeExecution> {
   let settled = false;
   let cleaned = false;
   let cleaningUp = false;
+  let intentionalKill = false;
+  let exitRecorded = false;
   let exitResolve: () => void = () => undefined;
   const exitPromise = new Promise<void>((resolve) => {
     exitResolve = resolve;
@@ -182,13 +185,50 @@ async function runProtocol(params: RunProtocolParams): Promise<ProbeExecution> {
   // Do not keep the event loop alive solely for the deadline timer once done.
   if (typeof deadlineTimer.unref === 'function') deadlineTimer.unref();
 
+  function recordNaturalExit(
+    code: number | null | undefined,
+    signal: NodeJS.Signals | string | null | undefined,
+  ): void {
+    if (exitRecorded || intentionalKill) return;
+    exitRecorded = true;
+    if (typeof code === 'number' && Number.isInteger(code)) execution.exitCode = code;
+    if (typeof signal === 'string' && /^[A-Za-z0-9_+-]{1,32}$/.test(signal)) {
+      execution.exitSignal = signal;
+    }
+  }
+
+  function capturePendingStdout(): void {
+    if (execution.stdoutRaw !== null) return;
+    const pendingRaw = decoder.pendingSample(MAX_STDOUT_CAPTURE_CHARS);
+    if (pendingRaw.length === 0) return;
+    execution.stdoutRaw = {
+      raw: pendingRaw.slice(0, MAX_STDOUT_CAPTURE_CHARS),
+      kind: 'framing',
+    };
+  }
+
   const cleanup = async (): Promise<void> => {
     if (cleaned) return;
     cleaned = true;
-    cleaningUp = true;
     const proc = child;
     if (!proc || proc.pid === undefined) return;
     const pid = proc.pid;
+
+    // If the child already exited (for example stdout pollution followed by a
+    // crash), retain its code before cleanup starts signalling the group.
+    if (proc.exitCode !== null || proc.signalCode !== null) {
+      recordNaturalExit(proc.exitCode, proc.signalCode);
+    } else {
+      // Give an imminent natural exit a brief window so combined failure cases
+      // keep their real exitCode instead of racing our SIGTERM.
+      await Promise.race([exitPromise, delay(NATURAL_EXIT_GRACE_MS)]);
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        recordNaturalExit(proc.exitCode, proc.signalCode);
+      }
+    }
+
+    cleaningUp = true;
+    intentionalKill = true;
 
     try {
       proc.stdin?.end();
@@ -227,6 +267,7 @@ async function runProtocol(params: RunProtocolParams): Promise<ProbeExecution> {
 
   function fail(code: RuntimeFailureCode, reason?: McpProbeFailureReason): void {
     if (settled) return;
+    capturePendingStdout();
     settled = true;
     const stageAtFailure = stage;
     const reasonAtFailure = reason ?? defaultFailureReason(code);
@@ -294,23 +335,27 @@ async function runProtocol(params: RunProtocolParams): Promise<ProbeExecution> {
     // `spawn` confirms the exec succeeded; until then a stream write error
     // must not misclassify a failed launch as a protocol error.
     proc.on('exit', (code, signal) => {
-      if (!cleaningUp) {
-        if (typeof code === 'number' && Number.isInteger(code)) execution.exitCode = code;
-        if (
-          typeof signal === 'string' &&
-          /^[A-Za-z0-9_+-]{1,32}$/.test(signal)
-        ) {
-          execution.exitSignal = signal;
-        }
-      }
+      recordNaturalExit(code, signal);
       exitResolve();
       if (!settled) fail('protocol_error', 'early_exit');
     });
-    proc.on('close', () => closeResolve());
+    proc.on('close', () => {
+      capturePendingStdout();
+      closeResolve();
+    });
     proc.stdout?.on('data', (chunk: Buffer | string) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
       execution.stdoutBytes += buf.length;
-      if (settled) return;
+      if (settled) {
+        // Preserve already-failed diagnostics when stdout flushes after an
+        // early exit/timeout. The settled outcome is never changed.
+        try {
+          decoder.push(buf);
+        } catch {
+          // already failed; keep the first malformed sample
+        }
+        return;
+      }
       let frames;
       try {
         frames = decoder.push(buf);
@@ -586,6 +631,7 @@ async function runProtocol(params: RunProtocolParams): Promise<ProbeExecution> {
   } finally {
     clearTimeout(deadlineTimer);
     await cleanup();
+    capturePendingStdout();
   }
 }
 

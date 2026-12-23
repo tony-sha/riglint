@@ -1309,6 +1309,43 @@ describe('RL-RUN-05 enabled MCP server never used in complete sessions', () => {
     expect(r05[0]?.evidence).toBe(`server=${shortHash('mcp:mcp000000011')} eligibleSessions=1`);
   });
 
+  it('skips stdio records whose command is empty or whitespace-only', () => {
+    const inventory = makeInventory({
+      mcpServers: [
+        makeMcp({
+          id: 'mcp000000021',
+          agent: 'claude',
+          enabled: true,
+          transport: 'stdio',
+          commandDisplay: null,
+        }),
+        makeMcp({
+          id: 'mcp000000022',
+          agent: 'claude',
+          enabled: true,
+          transport: 'stdio',
+          commandDisplay: '   ',
+        }),
+        makeMcp({
+          id: 'mcp000000023',
+          agent: 'claude',
+          enabled: true,
+          transport: 'stdio',
+          commandDisplay: 'node',
+        }),
+      ],
+    });
+    const fx = makeFixture({ inventory });
+    const parsed = makeTrace({
+      fingerprint: fx.fingerprint,
+      sessions: [{ sessionId: 's1', runtimeStartupTokens: 1000 }],
+      body: () => {},
+    });
+    const report = analyze(parsed, fx);
+    const r05 = report.runtime.findings.filter((f) => f.ruleId === 'RL-RUN-05');
+    expect(r05.map((f) => f.id)).toEqual([shortHash('RL-RUN-05:mcp000000023')]);
+  });
+
   it('does not evaluate RL-RUN-05 when there are no complete matched sessions', () => {
     const inventory = makeInventory({
       mcpServers: [makeMcp({ id: 'mcp000000001', agent: 'claude', enabled: true })],

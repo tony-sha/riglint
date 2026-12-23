@@ -112,6 +112,12 @@ export class StdioFrameDecoder {
     }
   }
 
+  /** Bounded sample of currently buffered, not-yet-decoded bytes. */
+  pendingSample(maxChars = MAX_MALFORMED_RAW_CHARS): string {
+    const limit = Math.max(0, Math.min(maxChars, MAX_MALFORMED_RAW_CHARS));
+    return this.buffer.subarray(0, limit).toString('utf8');
+  }
+
   push(chunk: Buffer): FramedMessage[] {
     if (chunk.length === 0) return [];
     this.buffer = this.buffer.length === 0 ? Buffer.from(chunk) : Buffer.concat([this.buffer, chunk]);

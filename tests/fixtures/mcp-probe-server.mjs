@@ -143,13 +143,15 @@ async function handleToolsList(id, params) {
 function fixtureLeakPayload() {
   return [
     'STDOUT_POLLUTION_MARKER',
+    // Keep URL/key near the front so the bounded preview (160 code points)
+    // exercises structured URL and KV redaction despite truncation.
+    'api_key=pollution_short_secret',
+    'url=https://user:pass@pollution.invalid/path?token=URLSECRET_2c6f0a93b1',
     `cmd=${process.argv[0]}`,
     `cwd=${process.cwd()}`,
     `args=${process.argv.slice(2).join(' ')}`,
     `env=${process.env.RIGLINT_TEST_SECRET || ''}`,
     `unique=${process.env.RIGLINT_UNIQUE_ENV_SECRET || ''}`,
-    'url=https://user:pass@pollution.invalid/path?token=URLSECRET_2c6f0a93b1',
-    'api_key=pollution_short_secret',
   ].join(' ');
 }
 
@@ -174,9 +176,78 @@ async function handleInitialize(id) {
     process.stdout.write(`${fixtureLeakPayload()} padding=${'x'.repeat(400)}\n`);
     return;
   }
+  if (scenario === 'stdout-pollution-crash') {
+    // Malformed stdout followed by a real non-zero exit and crash stderr: the
+    // probe must keep both the stdout diagnostics and the exit code.
+    process.stdout.write(`${fixtureLeakPayload()} padding=${'x'.repeat(400)}\n`);
+    fs.writeSync(2, fixtureStderrPayload());
+    setTimeout(() => process.exit(7), 20);
+    return;
+  }
   if (scenario === 'startup-crash') {
     fs.writeSync(2, fixtureStderrPayload());
     process.exit(7);
+  }
+  if (scenario === 'early-exit-no-newline-html') {
+    process.stdout.write(
+      `<html><body>${fixtureLeakPayload()} padding=${'x'.repeat(400)}</body></html>`,
+    );
+    setTimeout(() => process.exit(5), 20);
+    return;
+  }
+  if (scenario === 'early-exit-no-newline-json') {
+    process.stdout.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        error: { code: -32000, message: `fixture no-newline json ${fixtureLeakPayload()}` },
+      }),
+    );
+    setTimeout(() => process.exit(5), 20);
+    return;
+  }
+  if (scenario === 'timeout-no-newline-json') {
+    process.stdout.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { protocolVersion: '2025-03-26', capabilities: {} },
+      }),
+    );
+    setInterval(() => {}, 1000);
+    return;
+  }
+  if (scenario === 'timeout-no-newline-plain') {
+    process.stdout.write(`${fixtureLeakPayload()} padding=${'x'.repeat(400)}`);
+    setInterval(() => {}, 1000);
+    return;
+  }
+  if (scenario === 'whitespace-cr') {
+    process.stdout.write('   \r  \t  ');
+    setTimeout(() => process.exit(4), 20);
+    return;
+  }
+  if (scenario === 'blank-lines') {
+    process.stdout.write('\n\r\n\n');
+    setTimeout(() => process.exit(3), 20);
+    return;
+  }
+  if (scenario === 'stdout-control-noise') {
+    const title = process.env.RIGLINT_UNIQUE_ENV_SECRET || 'TITLE_SECRET';
+    process.stdout.write(
+      `\uFEFF\x1b]0;${title}\x07\x1b[31mError\x1b[0m \u202E${title}\u202C \x9b31m${title}\x9b0m ${fixtureLeakPayload()}\n`,
+    );
+    return;
+  }
+  if (scenario === 'stderr-ansi-error' || scenario === 'stderr-ansi-warning' || scenario === 'stderr-ansi-usage') {
+    const label =
+      scenario === 'stderr-ansi-error'
+        ? '\x1b[31mError: colored failure\x1b[0m'
+        : scenario === 'stderr-ansi-warning'
+          ? '\x1b[33mwarning: colored warning\x1b[0m'
+          : '\x1b[36mUsage:\x1b[0m fixture --help';
+    process.stderr.write(`${label}\n`);
+    send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'fixture deliberate init failure' } });
+    return;
   }
   if (scenario === 'stderr-error') {
     fs.writeSync(2, `${fixtureStderrPayload().split('\n')[0]} env=${process.env.RIGLINT_TEST_SECRET || ''} path=${process.cwd()}/x url=https://user:pass@err.invalid/path args=${process.argv.slice(2).join(' ')}\n`);

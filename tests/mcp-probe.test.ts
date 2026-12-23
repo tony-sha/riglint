@@ -165,6 +165,35 @@ function readTraceLines(tracePath: string): Array<Record<string, unknown>> {
     .map((l) => JSON.parse(l) as Record<string, unknown>);
 }
 
+const PROBE_DIAGNOSTIC_TRACE_FIELDS = [
+  'failureStage',
+  'failureReason',
+  'stdoutNonJson',
+  'stdoutBytes',
+  'stdoutClassification',
+  'stdoutPreview',
+  'stdoutPreviewTruncated',
+  'stderrPresent',
+  'stderrBytes',
+  'stderrLines',
+  'stderrClassification',
+  'stderrSummary',
+  'exitCode',
+  'exitSignal',
+] as const;
+
+function expectNoProbeDiagnosticTraceFields(tracePath: string): void {
+  const raw = readFileSync(tracePath, 'utf8');
+  for (const event of readTraceLines(tracePath)) {
+    for (const field of PROBE_DIAGNOSTIC_TRACE_FIELDS) {
+      expect(event, `trace event must not contain diagnostic field ${field}`).not.toHaveProperty(field);
+    }
+  }
+  for (const field of PROBE_DIAGNOSTIC_TRACE_FIELDS) {
+    expect(raw, `trace raw JSON must not contain diagnostic field ${field}`).not.toContain(`"${field}"`);
+  }
+}
+
 async function waitForFile(file: string, timeoutMs = 6000): Promise<void> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -422,11 +451,9 @@ describe('runMcpProbe — protocol limits and failures', () => {
     for (const line of lines) {
       expect(Buffer.byteLength(line, 'utf8')).toBeLessThanOrEqual(4096);
     }
+    expectNoProbeDiagnosticTraceFields(p.tracePath);
     const started = readTraceLines(p.tracePath).find((e) => e.kind === 'mcp_started');
     expect(started).toMatchObject({ kind: 'mcp_started', ok: false, failureCode: 'protocol_error' });
-    expect(started).not.toHaveProperty('failureReason');
-    expect(started).not.toHaveProperty('stdoutPreview');
-    expect(started).not.toHaveProperty('stderrSummary');
   }, 30000);
 
   it('classifies protocol version mismatch during initialize', async () => {
@@ -562,6 +589,198 @@ describe('runMcpProbe — protocol limits and failures', () => {
     if (typeof status.pid === 'number') {
       await waitForPidDeath(status.pid);
     }
+  }, 30000);
+
+  it('captures and redacts no-newline HTML stdout on early exit', async () => {
+    const p = writeFixtureProject({ scenario: 'early-exit-no-newline-html' });
+    const result = await runMcpProbe(probeOptions(p));
+    expect(result.ok).toBe(false);
+    expect(result.failureCode).toBe('protocol_error');
+    expect(result.failureStage).toBe('initialize');
+    expect(result.failureReason).toBe('early_exit');
+    expect(result.exitCode).toBe(5);
+    expect(result.stdoutBytes).toBeGreaterThan(0);
+    expect(result.stdoutNonJson).toBe(true);
+    expect(result.stdoutClassification).toBe('html');
+    expect(result.stdoutPreview).toBeDefined();
+    expect(Array.from(result.stdoutPreview ?? '').length).toBeLessThanOrEqual(160);
+    expect(result.stdoutPreviewTruncated).toBe(true);
+    expect(result.stdoutPreview).toContain('[REDACTED_URL]');
+    expect(result.stdoutPreview).toMatch(/api_key=\[REDACT/);
+    expectNoProbeDiagnosticTraceFields(p.tracePath);
+    const dumped = JSON.stringify(result) + readFileSync(p.tracePath, 'utf8');
+    expectNoSecretLeak(dumped, [
+      ...fixtureSecrets(p),
+      URL_SECRET,
+      p.dir,
+      'pollution.invalid',
+      'user:pass',
+      'pollution_short_secret',
+    ]);
+  }, 30000);
+
+  it('captures and redacts no-newline JSON stdout on early exit', async () => {
+    const p = writeFixtureProject({ scenario: 'early-exit-no-newline-json' });
+    const result = await runMcpProbe(probeOptions(p));
+    expect(result.ok).toBe(false);
+    expect(result.failureCode).toBe('protocol_error');
+    expect(result.failureReason).toBe('early_exit');
+    expect(result.exitCode).toBe(5);
+    expect(result.stdoutNonJson).toBe(true);
+    expect(result.stdoutClassification).toBe('json_like');
+    expect(result.stdoutPreview).toBeDefined();
+    expect(Array.from(result.stdoutPreview ?? '').length).toBeLessThanOrEqual(160);
+    expectNoProbeDiagnosticTraceFields(p.tracePath);
+    const dumped = JSON.stringify(result) + readFileSync(p.tracePath, 'utf8');
+    expectNoSecretLeak(dumped, [
+      ...fixtureSecrets(p),
+      URL_SECRET,
+      p.dir,
+      'pollution.invalid',
+      'user:pass',
+      'pollution_short_secret',
+    ]);
+  }, 30000);
+
+  it('captures and redacts no-newline JSON stdout on timeout', async () => {
+    const p = writeFixtureProject({ scenario: 'timeout-no-newline-json' });
+    const result = await runMcpProbe(probeOptions(p, { timeoutMs: 300 }));
+    expect(result.ok).toBe(false);
+    expect(result.failureCode).toBe('timeout');
+    expect(result.failureReason).toBe('timeout');
+    expect(result.stdoutBytes).toBeGreaterThan(0);
+    expect(result.stdoutNonJson).toBe(true);
+    expect(result.stdoutClassification).toBe('json_like');
+    expect(result.stdoutPreview).toContain('{"jsonrpc":"2.0"');
+    expect(Array.from(result.stdoutPreview ?? '').length).toBeLessThanOrEqual(160);
+    expectNoProbeDiagnosticTraceFields(p.tracePath);
+  }, 30000);
+
+  it('captures and redacts no-newline plain stdout on timeout', async () => {
+    const p = writeFixtureProject({ scenario: 'timeout-no-newline-plain' });
+    const result = await runMcpProbe(probeOptions(p, { timeoutMs: 300 }));
+    expect(result.ok).toBe(false);
+    expect(result.failureCode).toBe('timeout');
+    expect(result.failureReason).toBe('timeout');
+    expect(result.stdoutNonJson).toBe(true);
+    expect(result.stdoutClassification).toBe('plain_text');
+    expect(result.stdoutPreview).toBeDefined();
+    expect(result.stdoutPreviewTruncated).toBe(true);
+    expect(Array.from(result.stdoutPreview ?? '').length).toBeLessThanOrEqual(160);
+    expectNoProbeDiagnosticTraceFields(p.tracePath);
+    const dumped = JSON.stringify(result) + readFileSync(p.tracePath, 'utf8');
+    expectNoSecretLeak(dumped, [
+      ...fixtureSecrets(p),
+      URL_SECRET,
+      p.dir,
+      'pollution.invalid',
+      'user:pass',
+      'pollution_short_secret',
+    ]);
+  }, 30000);
+
+  it('treats whitespace/CR-only stdout as empty and does not leak it', async () => {
+    const p = writeFixtureProject({ scenario: 'whitespace-cr' });
+    const result = await runMcpProbe(probeOptions(p));
+    expect(result.ok).toBe(false);
+    expect(result.failureReason).toBe('early_exit');
+    expect(result.exitCode).toBe(4);
+    expect(result.stdoutBytes).toBeGreaterThan(0);
+    expect(result.stdoutClassification).toBe('empty');
+    expect(result.stdoutNonJson).toBe(false);
+    expect(result.stdoutPreview).toBeUndefined();
+  }, 30000);
+
+  it('does not assert json_like for undecoded non-raw stdout bytes', async () => {
+    const p = writeFixtureProject({ scenario: 'blank-lines' });
+    const result = await runMcpProbe(probeOptions(p));
+    expect(result.ok).toBe(false);
+    expect(result.failureReason).toBe('early_exit');
+    expect(result.exitCode).toBe(3);
+    expect(result.stdoutBytes).toBeGreaterThan(0);
+    expect(result.stdoutClassification).toBe('unknown');
+    expect(result.stdoutNonJson).toBe(false);
+    expect(result.stdoutPreview).toBeUndefined();
+  }, 30000);
+
+  it('retains stdout diagnostics, stderr summary, and exitCode for pollution followed by crash', async () => {
+    const p = writeFixtureProject({ scenario: 'stdout-pollution-crash' });
+    const result = await runMcpProbe(probeOptions(p));
+    expect(result.ok).toBe(false);
+    expect(result.failureCode).toBe('protocol_error');
+    expect(result.failureReason).toBe('stdout_not_json');
+    expect(result.exitCode).toBe(7);
+    expect(result.stdoutNonJson).toBe(true);
+    expect(result.stdoutClassification).toBe('plain_text');
+    expect(result.stdoutPreview).toBeDefined();
+    expect(result.stdoutPreviewTruncated).toBe(true);
+    expect(result.stderrPresent).toBe(true);
+    expect(result.stderrClassification).toBe('stack_trace');
+    expect(result.stderrSummary).toContain('classification=stack_trace');
+    expect(result.stderrSummary).toContain('raw content omitted for privacy');
+    expectNoProbeDiagnosticTraceFields(p.tracePath);
+    const dumped = JSON.stringify(result) + readFileSync(p.tracePath, 'utf8');
+    expectNoSecretLeak(dumped, [
+      ...fixtureSecrets(p),
+      URL_SECRET,
+      p.dir,
+      'pollution.invalid',
+      'crash.invalid',
+      'user:pass',
+      'pollution_short_secret',
+      'crash_short_secret',
+      'CRASHSECRET',
+      'fixture startup crash',
+    ]);
+  }, 30000);
+
+  it.each([
+    ['stderr-ansi-error', 'error'],
+    ['stderr-ansi-warning', 'warning'],
+    ['stderr-ansi-usage', 'usage'],
+  ])('classifies ANSI-colored stderr (%s -> %s)', async (scenario, expected) => {
+    const p = writeFixtureProject({ scenario });
+    const result = await runMcpProbe(probeOptions(p));
+    expect(result.ok).toBe(false);
+    expect(result.failureReason).toBe('handshake_error');
+    expect(result.stderrPresent).toBe(true);
+    expect(result.stderrLines).toBe(1);
+    expect(result.stderrClassification).toBe(expected);
+    expect(result.stderrSummary).toContain(`classification=${expected} lines=1`);
+    expect(result.stderrSummary).toContain('raw content omitted for privacy');
+    const trace = readFileSync(p.tracePath, 'utf8');
+    expectNoSecretLeak(JSON.stringify(result) + trace, [
+      ...fixtureSecrets(p),
+      'colored failure',
+      'colored warning',
+    ]);
+  }, 30000);
+
+  it('removes OSC/C1/bidi/BOM controls before classification and preview truncation', async () => {
+    const p = writeFixtureProject({ scenario: 'stdout-control-noise' });
+    const result = await runMcpProbe(probeOptions(p));
+    expect(result.ok).toBe(false);
+    expect(result.failureReason).toBe('stdout_not_json');
+    expect(result.stdoutClassification).toBe('log');
+    expect(result.stdoutPreview).toBeDefined();
+    expect(Array.from(result.stdoutPreview ?? '').length).toBeLessThanOrEqual(160);
+    const previewText = result.stdoutPreview ?? '';
+    expect(previewText).not.toContain(p.uniqueEnvSecret);
+    expect(previewText).not.toContain('\x1b');
+    expect(previewText).not.toContain('\u202e');
+    expect(previewText).not.toContain('\ufeff');
+    expect(previewText).not.toContain('\x9b');
+    expect(previewText).toContain('[REDACTED_URL]');
+    expectNoProbeDiagnosticTraceFields(p.tracePath);
+    const dumped = JSON.stringify(result) + readFileSync(p.tracePath, 'utf8');
+    expectNoSecretLeak(dumped, [
+      ...fixtureSecrets(p),
+      URL_SECRET,
+      p.dir,
+      'pollution.invalid',
+      'user:pass',
+      'pollution_short_secret',
+    ]);
   }, 30000);
 });
 

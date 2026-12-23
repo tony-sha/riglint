@@ -86,11 +86,39 @@ describe('redactText adversarial secret & path scrubbing', () => {
     }
   });
 
-  it('redacts key-value secrets >= 12 chars while leaving short values intact', () => {
+  it('redacts key-value secrets including short, prefixed/suffixed, quoted, and JSON keys', () => {
     expect(redactText('{"apiKey": "mySuperSecret12345"}')).toBe('{"apiKey": "[REDACTED]"}');
     expect(redactText("secret = 'anotherLongSecret99'")).toBe("secret = '[REDACTED]'");
     expect(redactText('PASSWORD=veryLongPassword123')).toBe('PASSWORD=[REDACTED]');
-    expect(redactText('token=short')).toBe('token=short');
+    expect(redactText('token=short')).toBe('token=[REDACTED]');
+
+    const cases: Array<[string, string]> = [
+      ['JWT_SECRET=shh', 'shh'],
+      ['OPENAI_API_KEY=abc', 'abc'],
+      ['MY_PASSWORD=hunter2', 'hunter2'],
+      ['DB_PASSWORD=hunter2', 'hunter2'],
+      ['CUSTOM_TOKEN=abc123', 'abc123'],
+      ['MY_CLIENT_SECRET=clientsecret', 'clientsecret'],
+      ['jwt_secret=lowercase', 'lowercase'],
+      ['token=abcdefghijklmnopqrst', 'abcdefghijklmnopqrst'],
+      ['"JWT_SECRET": "quotedsecret"', 'quotedsecret'],
+      ["'MY_PASSWORD': 'singlequoted'", 'singlequoted'],
+    ];
+    for (const [sample, secret] of cases) {
+      const out = redactText(sample);
+      expect(out, sample).not.toContain(secret);
+      expect(out, sample).toContain('[REDACTED]');
+    }
+    expect(redactText('{"JWT_SECRET":"x"}')).toBe('{"JWT_SECRET":"[REDACTED]"}');
+    expect(redactText("secret = 'anotherLongSecret99'")).toBe("secret = '[REDACTED]'");
+  });
+
+  it('redacts values following placeholder keys and leaves unrelated words intact', () => {
+    expect(redactText('[REDACTED_ENV]=secretvalue')).toBe('[REDACTED_ENV]=[REDACTED]');
+    expect(redactText('"[REDACTED_ENV]": "secretvalue"')).toBe('"[REDACTED_ENV]": "[REDACTED]"');
+    expect(redactText('MODE=ok token=tok api_key=key')).toBe(
+      'MODE=ok token=[REDACTED] api_key=[REDACTED]',
+    );
   });
 
   it('redacts POSIX, Windows, MSYS, WSL, URL-encoded, UNC, and end-of-string home paths', () => {

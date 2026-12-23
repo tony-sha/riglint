@@ -98,6 +98,36 @@ function assertNoLeak(text: string, secrets: readonly string[]): void {
   }
 }
 
+const PROBE_DIAGNOSTIC_TRACE_FIELDS = [
+  'failureStage',
+  'failureReason',
+  'stdoutNonJson',
+  'stdoutBytes',
+  'stdoutClassification',
+  'stdoutPreview',
+  'stdoutPreviewTruncated',
+  'stderrPresent',
+  'stderrBytes',
+  'stderrLines',
+  'stderrClassification',
+  'stderrSummary',
+  'exitCode',
+  'exitSignal',
+] as const;
+
+function assertNoProbeDiagnosticsInTrace(tracePath: string): void {
+  const raw = fs.readFileSync(tracePath, 'utf8');
+  const events = readTraceEvents(tracePath);
+  for (const event of events) {
+    for (const field of PROBE_DIAGNOSTIC_TRACE_FIELDS) {
+      expect(event, `trace event must not contain diagnostic field ${field}`).not.toHaveProperty(field);
+    }
+  }
+  for (const field of PROBE_DIAGNOSTIC_TRACE_FIELDS) {
+    expect(raw, `trace JSON must not contain diagnostic field ${field}`).not.toContain(`"${field}"`);
+  }
+}
+
 async function runCliCapture(
   argv: readonly string[],
   opts?: { cwd?: string; env?: Record<string, string | undefined>; stdin?: string | Buffer }
@@ -1224,6 +1254,7 @@ describe('probe mcp CLI', () => {
     });
     expect(events[2]).toMatchObject({ kind: 'session_end', status: 'ok' });
     expect(events.some((event) => event.kind === 'mcp_called')).toBe(false);
+    assertNoProbeDiagnosticsInTrace(tracePath);
 
     const combined = result.stdout + fs.readFileSync(tracePath, 'utf8');
     assertNoLeak(combined, [
@@ -1266,6 +1297,7 @@ describe('probe mcp CLI', () => {
     expect(events).toHaveLength(3);
     expect(events[1]).toMatchObject({ kind: 'mcp_started', ok: true });
     expect(events[2]).toMatchObject({ kind: 'session_end', status: 'ok' });
+    assertNoProbeDiagnosticsInTrace(tracePath);
     assertNoLeak(result.stdout + fs.readFileSync(tracePath, 'utf8'), [
       ...scanSecrets('none'),
       FIXTURE,
@@ -1341,6 +1373,7 @@ describe('probe mcp CLI', () => {
     });
     expect(typeof spawnEvents[1].durationMs).toBe('number');
     expect(spawnEvents[2]).toMatchObject({ kind: 'session_end', status: 'error' });
+    assertNoProbeDiagnosticsInTrace(spawnTrace);
     assertNoLeak(spawnResult.stdout + fs.readFileSync(spawnTrace, 'utf8'), [
       ...scanSecrets('none'),
       path.join(tmpRoot, 'missing-e2e-bin'),
@@ -1379,7 +1412,7 @@ describe('probe mcp CLI', () => {
     expect(protocolProbe.failureStage).toBe('initialize');
     expect(protocolProbe.failureReason).toBe('handshake_error');
     expect(protocolProbe.stdoutNonJson).toBe(false);
-    expect(protocolProbe.stdoutClassification).toBe('json_like');
+    expect(protocolProbe.stdoutClassification).toBe('unknown');
     expect(protocolProbe.exitCode).toBeUndefined();
     expect(protocolProbe.stderrPresent).toBe(true);
     expect(protocolProbe.stderrBytes).toBeGreaterThan(0);
@@ -1397,6 +1430,7 @@ describe('probe mcp CLI', () => {
       failureCode: 'protocol_error',
     });
     expect(protocolEvents[2]).toMatchObject({ kind: 'session_end', status: 'error' });
+    assertNoProbeDiagnosticsInTrace(protocolTrace);
     assertNoLeak(protocolResult.stdout + fs.readFileSync(protocolTrace, 'utf8'), [
       ...scanSecrets('none'),
       FIXTURE,

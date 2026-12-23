@@ -2,6 +2,7 @@
 
 import { sha256Hex } from './hash.js';
 import { scrubUrlOriginPath } from './redact.js';
+import { resolveMcpTransport } from './mcp-transport.js';
 
 export interface ParsedTomlMcpEntry {
   name: string;
@@ -450,22 +451,6 @@ function parseStringArray(rawArray: string): string[] {
   return items;
 }
 
-function resolveTransport(acc: RawServerAccumulator): 'stdio' | 'http' | 'sse' | 'unknown' {
-  const explicit = acc.explicitTransport?.trim().toLowerCase();
-  if (explicit === 'stdio' || explicit === 'http' || explicit === 'sse') {
-    return explicit;
-  }
-  if (explicit === 'streamable-http' || explicit === 'streamable_http') {
-    return 'http';
-  }
-  if (acc.command) return 'stdio';
-  if (acc.url) {
-    if (/\/sse(?:\/|$|\?|#)/i.test(acc.url)) return 'sse';
-    return 'http';
-  }
-  return 'unknown';
-}
-
 export function parseTomlMcpServers(tomlContent: string): ParsedTomlMcpResult {
   const warnings: string[] = [];
   if (tomlContent.length > MAX_TOML_CHARS) {
@@ -645,7 +630,7 @@ export function parseTomlMcpServers(tomlContent: string): ParsedTomlMcpResult {
 
     entries.push({
       name: acc.name,
-      transport: resolveTransport(acc),
+      transport: resolveMcpTransport(acc.explicitTransport, acc.command, acc.url),
       enabled,
       commandDisplay,
       argsCount: acc.args.length,

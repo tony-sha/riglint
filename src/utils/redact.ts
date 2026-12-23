@@ -10,8 +10,15 @@ const PEM_CLOSED_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-
 const PEM_UNCLOSED_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/\s:@"'<>]+(?::[^/\s@"'<>]*)?@/g;
-const SENSITIVE_QUERY_RE =
-  /([?&](?:api_key|access_token|auth_token|token|sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|key|secret|password|client_secret)=)[^&#\s"'<>]+/gi;
+// Sensitive key names, including common prefixes/suffixes such as
+// JWT_SECRET, OPENAI_API_KEY, MY_CLIENT_SECRET, CUSTOM_TOKEN, DB_PASSWORD.
+const SENSITIVE_KEY_CORE =
+  'api[_.-]?key|apikey|access[_-]?token|authtoken|auth[_-]?token|refresh[_-]?token|refreshtoken|id[_-]?token|session[_-]?token|sessiontoken|client[_-]?secret|clientsecret|jwtsecret|secret[_-]?key|secretkey|private[_-]?key|privatekey|password|passwd|pwd|credential|credentials|secret|token|key|authorization|signature|sig';
+const SENSITIVE_KEY_SOURCE = `(?:[A-Za-z0-9]+[_.-])*(?:${SENSITIVE_KEY_CORE})(?:[_-][A-Za-z0-9]+)*`;
+const SENSITIVE_QUERY_RE = new RegExp(
+  `([?&]${SENSITIVE_KEY_SOURCE}=)[^&#\\s"'<>]+`,
+  'gi',
+);
 const SLACK_WEBHOOK_RE = /\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]+/g;
 const TELEGRAM_BOT_RE = /\/bot\d+:[A-Za-z0-9_-]{8,}(?=\/|$|\?|#|\s|["'<>])/g;
 const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
@@ -36,8 +43,28 @@ const TOKEN_PREFIX_RES: readonly RegExp[] = [
   /(?<![A-Za-z0-9_])SG\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
 ];
 
-const KV_SECRET_RE =
-  /((?:^|[\s,{;])["']?(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|secret|token|credential)["']?[ \t]*[:=][ \t]*)(?:"((?!\[REDACTED)[^"\r\n]{12,})"|'((?!\[REDACTED)[^'\r\n]{12,})'|((?!\[REDACTED)[^\s"'`,;}\]]{12,}))/gi;
+// Key-value secrets are matched case-insensitively, including JSON/quoted keys,
+// prefixed/suffixed key names, and short values. Placeholder keys are also
+// handled so earlier literal replacement cannot expose "=<secret>" text.
+const KV_SECRET_RE = new RegExp(
+  `((?<![A-Za-z0-9_])["']?${SENSITIVE_KEY_SOURCE}["']?[ \\t]*[:=][ \\t]*)(?:"((?!\\[REDACTED)[^"\\r\\n]*)"|'((?!\\[REDACTED)[^'\\r\\n]*)'|((?!\\[REDACTED)[^\\s"',;}\\]]+))`,
+  'gi',
+);
+const PLACEHOLDER_KV_RE = new RegExp(
+  `((?:"\\[REDACTED_[A-Z0-9_]+\\]"|'\\[REDACTED_[A-Z0-9_]+\\]'|\\[REDACTED_[A-Z0-9_]+\\])[ \\t]*[:=][ \\t]*)(?:"((?!\\[REDACTED)[^"\\r\\n]*)"|'((?!\\[REDACTED)[^'\\r\\n]*)'|((?!\\[REDACTED)[^\\s"',;}\\]]+))`,
+  'g',
+);
+
+function replaceKvSecret(
+  _match: string,
+  prefix: string,
+  dqVal: string | undefined,
+  sqVal: string | undefined,
+): string {
+  if (dqVal !== undefined) return `${prefix}"[REDACTED]"`;
+  if (sqVal !== undefined) return `${prefix}'[REDACTED]'`;
+  return `${prefix}[REDACTED]`;
+}
 
 // URL-encoded home paths: %2FUsers%2F<user>, %2Fhome%2F<user>, C%3A%5CUsers%5C<user>, C%3A%2FUsers%2F<user>
 const URL_ENCODED_POSIX_HOME_RE = /%2[fF](?:Users|home)%2[fF](?:(?!%2[fF]|%20)[^/\s"'<>?,;&#)])+/g;
@@ -97,20 +124,10 @@ export function redactText(text: string, opts?: RedactOptions): string {
     out = out.replace(TOKEN_PREFIX_RES[i], '[REDACTED_TOKEN]');
   }
 
-  // 7) Key-value secrets (>= 12 chars)
-  out = out.replace(
-    KV_SECRET_RE,
-    (
-      _match: string,
-      prefix: string,
-      dqVal: string | undefined,
-      sqVal: string | undefined,
-    ) => {
-      if (dqVal !== undefined) return `${prefix}"[REDACTED]"`;
-      if (sqVal !== undefined) return `${prefix}'[REDACTED]'`;
-      return `${prefix}[REDACTED]`;
-    },
-  );
+  // 7) Key-value secrets (case-insensitive, prefixed/suffixed keys, short and
+  //    quoted values), including values following an already-redacted key.
+  out = out.replace(KV_SECRET_RE, replaceKvSecret);
+  out = out.replace(PLACEHOLDER_KV_RE, replaceKvSecret);
 
   // 8) Explicit custom homeDirs (longest-first to avoid partial prefix shadowing)
   if (opts?.homeDirs && opts.homeDirs.length > 0) {

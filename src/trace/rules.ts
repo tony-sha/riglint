@@ -632,6 +632,8 @@ export function evaluateRuntimeRules(ctx: RuntimeRuleContext): RuntimeRuleResult
         // URL transports (http/sse) and unknown transports are not supported by
         // the probe, so absence of events is not evidence of an unused server.
         if (server.transport !== 'stdio') continue;
+        // An empty/whitespace-only command is not a launchable stdio server.
+        if (server.commandDisplay === null || server.commandDisplay.trim() === '') continue;
         if (used.has(server.id)) continue;
         const serverRef = shortHash(`mcp:${server.id}`);
         findings.push(
