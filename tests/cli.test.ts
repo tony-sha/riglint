@@ -166,4 +166,94 @@ describe('CLI execution & exit codes', () => {
     expect(planRes.code).toBe(0);
     expect(planRes.stdout.toLowerCase()).toContain('diet');
   });
+
+  it('does not flag nested metadata mappings in real skill-check and scan runs', async () => {
+    const project = makeTempDir();
+    const skillDir = path.join(project, '.claude', 'skills', 'nested-meta-skill');
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, 'SKILL.md'),
+      [
+        '---',
+        'name: nested-meta-skill',
+        'description: Audit nested metadata parsing without false frontmatter errors.',
+        'metadata:',
+        '  owner:',
+        '    name: tony',
+        '    team: platform',
+        '  nested:',
+        '    group:',
+        '      value: 42',
+        '  tags:',
+        '    - alpha',
+        '    - "beta: gamma"',
+        '  enabled: true',
+        'version: 2',
+        '---',
+        '',
+        '# Nested Metadata Skill',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const skillRes = await execCli(['skill-check', skillDir, '--strict', '--json', '--deterministic']);
+    expect(skillRes.code).toBe(0);
+    const skillReport = JSON.parse(skillRes.stdout) as {
+      mode: string;
+      summary: { errors: number; skills: number };
+      findings: Array<{ ruleId: string }>;
+    };
+    expect(skillReport.mode).toBe('skill-check');
+    expect(skillReport.summary.skills).toBe(1);
+    expect(skillReport.summary.errors).toBe(0);
+    expect(skillReport.findings.some((f) => f.ruleId === 'RL-SKL-01')).toBe(false);
+
+    const scanRes = await execCli([
+      'scan',
+      project,
+      '--project-only',
+      '--no-global',
+      '--strict',
+      '--json',
+      '--deterministic',
+    ]);
+    expect(scanRes.code).toBe(0);
+    const scanReport = JSON.parse(scanRes.stdout) as {
+      summary: { errors: number; skills: number };
+      findings: Array<{ ruleId: string }>;
+    };
+    expect(scanReport.summary.skills).toBe(1);
+    expect(scanReport.summary.errors).toBe(0);
+    expect(scanReport.findings.some((f) => f.ruleId === 'RL-SKL-01')).toBe(false);
+  });
+
+  it('rejects genuinely malformed nested YAML in real skill-check runs', async () => {
+    const skillDir = makeTempDir();
+    fs.writeFileSync(
+      path.join(skillDir, 'SKILL.md'),
+      [
+        '---',
+        'name: broken-skill',
+        'description: Broken skill with malformed nested metadata.',
+        'metadata:',
+        '  owner:',
+        '    name: "unclosed',
+        '---',
+        '',
+        '# Broken Skill',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const res = await execCli(['skill-check', skillDir, '--json', '--deterministic']);
+    expect(res.code).toBe(0);
+    const report = JSON.parse(res.stdout) as {
+      summary: { errors: number };
+      findings: Array<{ ruleId: string; evidence: string; message: string }>;
+    };
+    expect(report.summary.errors).toBe(1);
+    const finding = report.findings.find((f) => f.ruleId === 'RL-SKL-01');
+    expect(finding).toBeDefined();
+    expect(finding!.evidence).toContain('invalid YAML frontmatter');
+  });
 });

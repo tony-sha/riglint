@@ -147,6 +147,124 @@ describe('frontmatter.ts', () => {
     expect(parsed.bodyStartLine).toBe(19);
   });
 
+  it('parses nested metadata mappings with scalars, arrays, colons, and quotes', () => {
+    const raw = [
+      '---',
+      'name: demo-skill',
+      'description: Demo skill with nested metadata',
+      'metadata:',
+      '  author: tony',
+      '  version: 1',
+      '  owner:',
+      '    name: tony',
+      '    team: platform',
+      '  nested:',
+      '    group:',
+      '      value: 42',
+      '      active: true',
+      '      ratio: 0.5',
+      '  question: "Use when: parsing: yaml # not a comment"',
+      "  quoted: 'It''s a: test # literal'",
+      '  escaped: "say \\"hi\\": # not comment"',
+      '  tags: [alpha, "beta, gamma", delta]',
+      '  aliases:',
+      '    - one',
+      '    - "two: colon"',
+      '    - \'three # hash\'',
+      '  notes:',
+      '    - "Use when: deploying"',
+      '    - nested: colon value',
+      '  empty:',
+      'version: 2',
+      '---',
+      '# Body',
+    ].join('\n');
+
+    const parsed = parseFrontmatter(raw);
+    expect(parsed.hasFrontmatter).toBe(true);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.data).toEqual({
+      name: 'demo-skill',
+      description: 'Demo skill with nested metadata',
+      metadata: {
+        author: 'tony',
+        version: 1,
+        owner: { name: 'tony', team: 'platform' },
+        nested: { group: { value: 42, active: true, ratio: 0.5 } },
+        question: 'Use when: parsing: yaml # not a comment',
+        quoted: "It's a: test # literal",
+        escaped: 'say "hi": # not comment',
+        tags: ['alpha', 'beta, gamma', 'delta'],
+        aliases: ['one', 'two: colon', 'three # hash'],
+        notes: ['Use when: deploying', 'nested: colon value'],
+        empty: '',
+      },
+      version: 2,
+    });
+    expect(parsed.body).toBe('# Body');
+  });
+
+  it('preserves adjacent top-level fields and empty metadata semantics', () => {
+    const raw = [
+      '---',
+      'name: demo-skill',
+      'metadata:',
+      'description: Demo skill',
+      'other:',
+      '---',
+      'Body',
+    ].join('\n');
+
+    const parsed = parseFrontmatter(raw);
+    expect(parsed.hasFrontmatter).toBe(true);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.data).toEqual({
+      name: 'demo-skill',
+      metadata: '',
+      description: 'Demo skill',
+      other: '',
+    });
+
+    const trailingEmpty = parseFrontmatter('---\nname: demo\nmetadata:\n---\nBody');
+    expect(trailingEmpty.valid).toBe(true);
+    expect(trailingEmpty.data).toEqual({ name: 'demo', metadata: '' });
+
+    const inlineEmpty = parseFrontmatter('---\nname: demo\nmetadata: {}\n---\nBody');
+    expect(inlineEmpty.valid).toBe(true);
+    expect(inlineEmpty.data).toEqual({ name: 'demo', metadata: {} });
+  });
+
+  it('still rejects malformed nested YAML frontmatter', () => {
+    const cases: Array<[string, string]> = [
+      [
+        'unclosed quote in nested value',
+        '---\nname: demo\nmetadata:\n  owner:\n    name: "unclosed\n---\n',
+      ],
+      [
+        'missing colon in nested mapping',
+        '---\nname: demo\nmetadata:\n  owner:\n    name: tony\n  this is not yaml\n---\n',
+      ],
+      [
+        'over-indented nested sibling',
+        '---\nname: demo\nmetadata:\n  owner:\n    name: tony\n   team: platform\n---\n',
+      ],
+      [
+        'malformed nested inline list',
+        '---\nname: demo\nmetadata:\n  tags: [alpha, "unclosed]\n---\n',
+      ],
+      [
+        'tab indentation inside nested mapping',
+        '---\nname: demo\nmetadata:\n\towner: tony\n---\n',
+      ],
+    ];
+
+    for (const [label, raw] of cases) {
+      const parsed = parseFrontmatter(raw);
+      expect(parsed.hasFrontmatter, label).toBe(true);
+      expect(parsed.valid, label).toBe(false);
+    }
+  });
+
   it('handles missing frontmatter and reports unclosed/invalid frontmatter', () => {
     const noFm = parseFrontmatter('# Hello\nWorld');
     expect(noFm.hasFrontmatter).toBe(false);

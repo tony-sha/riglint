@@ -1,6 +1,10 @@
-// Pure-JS YAML frontmatter parser (BOM stripping, LF normalization, quoted colons, URLs, lists, block scalars)
+// Pure-JS YAML frontmatter parser (BOM stripping, LF normalization, quoted colons, URLs, lists, block scalars, nested mappings)
 
-export type FrontmatterValue = string | string[] | boolean | number;
+export interface FrontmatterMapping {
+  [key: string]: FrontmatterValue;
+}
+
+export type FrontmatterValue = string | string[] | boolean | number | FrontmatterMapping;
 
 export interface ParsedFrontmatter {
   hasFrontmatter: boolean;
@@ -61,7 +65,7 @@ function unquoteDouble(inner: string): string {
   return out;
 }
 
-function parseScalar(rawInput: string): { value: FrontmatterValue; valid: boolean } {
+function parseScalar(rawInput: string): { value: string | boolean | number; valid: boolean } {
   const trimmed = stripInlineComment(rawInput).trim();
   if (trimmed === '') return { value: '', valid: true };
 
@@ -248,6 +252,193 @@ function consumeBlockScalar(
   return { value: result, nextIndex: i };
 }
 
+interface ValueParseResult<T> {
+  value: T;
+  nextIndex: number;
+  valid: boolean;
+}
+
+function isBlankOrComment(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed === '' || trimmed.startsWith('#');
+}
+
+function leadingIndent(line: string): { indent: number; hasTab: boolean } {
+  let indent = 0;
+  let hasTab = false;
+  while (indent < line.length && (line[indent] === ' ' || line[indent] === '\t')) {
+    if (line[indent] === '\t') hasTab = true;
+    indent++;
+  }
+  return { indent, hasTab };
+}
+
+function isSequenceItemStart(trimmed: string): boolean {
+  return trimmed === '-' || /^-[ \t]/.test(trimmed);
+}
+
+function parseBlockSequence(
+  fmLines: string[],
+  startIndex: number,
+  indent: number,
+): ValueParseResult<string[]> {
+  const items: string[] = [];
+  let valid = true;
+  let i = startIndex;
+
+  while (i < fmLines.length) {
+    const line = fmLines[i];
+    if (isBlankOrComment(line)) {
+      i++;
+      continue;
+    }
+    const leading = leadingIndent(line);
+    if (leading.hasTab) {
+      valid = false;
+      i++;
+      continue;
+    }
+    if (leading.indent < indent) break;
+    if (leading.indent > indent) {
+      // Over-indented content is not a valid scalar sequence item.
+      valid = false;
+      i++;
+      continue;
+    }
+    const trimmed = line.slice(leading.indent);
+    const match = /^-(?:[ \t]+(.*))?$/.exec(trimmed);
+    if (!match) break;
+    const itemParsed = parseScalar(match[1] ?? '');
+    if (!itemParsed.valid) valid = false;
+    items.push(String(itemParsed.value));
+    i++;
+  }
+
+  return { value: items, nextIndex: i, valid };
+}
+
+function parseBlockMapping(
+  fmLines: string[],
+  startIndex: number,
+  indent: number,
+): ValueParseResult<FrontmatterMapping> {
+  const map: FrontmatterMapping = {};
+  let valid = true;
+  let i = startIndex;
+
+  while (i < fmLines.length) {
+    const rawLine = fmLines[i];
+    if (isBlankOrComment(rawLine)) {
+      i++;
+      continue;
+    }
+
+    const leading = leadingIndent(rawLine);
+    if (leading.hasTab) {
+      valid = false;
+      i++;
+      continue;
+    }
+    if (leading.indent < indent) break;
+    if (leading.indent > indent) {
+      // Unexpected indented line not owned by a nested value
+      valid = false;
+      i++;
+      continue;
+    }
+
+    const line = rawLine.slice(leading.indent);
+    if (isSequenceItemStart(line)) {
+      valid = false;
+      i++;
+      continue;
+    }
+
+    const kv = splitKeyValue(line);
+    if (!kv) {
+      valid = false;
+      i++;
+      continue;
+    }
+
+    const { key } = kv;
+    const rawVal = stripInlineComment(kv.rest).trim();
+
+    if (/^[|>][+-]?$/.test(rawVal)) {
+      const block = consumeBlockScalar(fmLines, i + 1, rawVal);
+      map[key] = block.value;
+      i = block.nextIndex;
+      continue;
+    }
+
+    if (rawVal === '') {
+      const child = parseBlockValue(fmLines, i + 1, indent);
+      if (!child.valid) valid = false;
+      map[key] = child.value;
+      i = child.nextIndex;
+      continue;
+    }
+
+    if (rawVal.startsWith('[')) {
+      const listParsed = parseInlineList(rawVal);
+      if (!listParsed.valid) valid = false;
+      map[key] = listParsed.items;
+      i++;
+      continue;
+    }
+
+    if (rawVal === '{}') {
+      map[key] = {};
+      i++;
+      continue;
+    }
+
+    const scalar = parseScalar(kv.rest);
+    if (!scalar.valid) valid = false;
+    map[key] = scalar.value;
+    i++;
+  }
+
+  return { value: map, nextIndex: i, valid };
+}
+
+function parseBlockValue(
+  fmLines: string[],
+  startIndex: number,
+  parentIndent: number,
+): ValueParseResult<FrontmatterValue> {
+  let j = startIndex;
+  while (j < fmLines.length && isBlankOrComment(fmLines[j])) j++;
+  if (j >= fmLines.length) {
+    return { value: '', nextIndex: startIndex, valid: true };
+  }
+
+  const leading = leadingIndent(fmLines[j]);
+  if (leading.hasTab) {
+    return { value: '', nextIndex: startIndex, valid: true };
+  }
+
+  const trimmed = fmLines[j].slice(leading.indent);
+  const isSequence = isSequenceItemStart(trimmed);
+
+  if (leading.indent > parentIndent) {
+    if (isSequence) {
+      const seq = parseBlockSequence(fmLines, j, leading.indent);
+      return { value: seq.value, nextIndex: seq.nextIndex, valid: seq.valid };
+    }
+    const map = parseBlockMapping(fmLines, j, leading.indent);
+    return { value: map.value, nextIndex: map.nextIndex, valid: map.valid };
+  }
+
+  // YAML permits a block sequence to be indented at the same level as its key.
+  if (leading.indent === parentIndent && isSequence) {
+    const seq = parseBlockSequence(fmLines, j, leading.indent);
+    return { value: seq.value, nextIndex: seq.nextIndex, valid: seq.valid };
+  }
+
+  return { value: '', nextIndex: startIndex, valid: true };
+}
+
 export function parseFrontmatter(content: string): ParsedFrontmatter {
   const withoutBom = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
   const normalized = withoutBom.replace(/\r\n?/g, '\n');
@@ -286,94 +477,12 @@ export function parseFrontmatter(content: string): ParsedFrontmatter {
   const body = bodyLines.join('\n');
   const bodyStartLine = closingIdx + 2;
 
-  const data: Record<string, FrontmatterValue> = {};
-  let valid = true;
-  let i = 0;
-
-  while (i < fmLines.length) {
-    const rawLine = fmLines[i];
-    const trimmed = rawLine.trim();
-    if (trimmed === '' || trimmed.startsWith('#')) {
-      i++;
-      continue;
-    }
-
-    const indent = rawLine.length - rawLine.trimStart().length;
-    if (indent > 0) {
-      // Unexpected indented line not owned by a list or block scalar
-      valid = false;
-      i++;
-      continue;
-    }
-
-    const kv = splitKeyValue(rawLine);
-    if (!kv) {
-      valid = false;
-      i++;
-      continue;
-    }
-
-    const { key } = kv;
-    const rawVal = stripInlineComment(kv.rest).trim();
-
-    if (/^[|>][+-]?$/.test(rawVal)) {
-      const block = consumeBlockScalar(fmLines, i + 1, rawVal);
-      data[key] = block.value;
-      i = block.nextIndex;
-      continue;
-    }
-
-    if (rawVal === '') {
-      // Check for block list on following lines
-      const listItems: string[] = [];
-      let j = i + 1;
-      let sawList = false;
-      while (j < fmLines.length) {
-        const nextLine = fmLines[j];
-        const nextTrimmed = nextLine.trim();
-        if (nextTrimmed === '' || nextTrimmed.startsWith('#')) {
-          j++;
-          continue;
-        }
-        const match = /^[ \t]*-[ \t]+(.*)$/.exec(nextLine);
-        if (match) {
-          sawList = true;
-          const itemParsed = parseScalar(match[1]);
-          if (!itemParsed.valid) valid = false;
-          listItems.push(String(itemParsed.value));
-          j++;
-          continue;
-        }
-        break;
-      }
-      if (sawList) {
-        data[key] = listItems;
-        i = j;
-      } else {
-        data[key] = '';
-        i++;
-      }
-      continue;
-    }
-
-    if (rawVal.startsWith('[')) {
-      const listParsed = parseInlineList(rawVal);
-      if (!listParsed.valid) valid = false;
-      data[key] = listParsed.items;
-      i++;
-      continue;
-    }
-
-    const scalar = parseScalar(kv.rest);
-    if (!scalar.valid) valid = false;
-    data[key] = scalar.value;
-    i++;
-  }
+  const parsed = parseBlockMapping(fmLines, 0, 0);
 
   return {
     hasFrontmatter: true,
-    valid,
-    data,
+    valid: parsed.valid,
+    data: parsed.value,
     body,
     bodyStartLine,
   };
