@@ -48,6 +48,7 @@ Zero-dependency, read-only static auditor for AI coding agent instruction files,
    riglint manifest . --out .riglint/manifest.json
    riglint hook claude-code --project . --trace .riglint/trace.jsonl
    riglint adapter codex-exec --project . --trace .riglint/trace.jsonl --input events.jsonl
+   riglint adapter claude-transcript --project . --trace .riglint/trace.jsonl --input transcript.jsonl
    riglint mcp-proxy --project . --server example-server --trace .riglint/trace.jsonl -- node ./tools/example-server.mjs
    riglint trace-watch .riglint/trace.jsonl . --once --json
    riglint probe mcp example-server . --trace-out .riglint/probe.jsonl --json
@@ -83,4 +84,4 @@ For the full list of all 18 static rules (`RL-TAX-01` through `RL-DRF-03`), scor
 
 For the six dynamic `RL-RUN-01`..`RL-RUN-06` rules, the trace JSONL event allowlist and budgets, the `baselineFingerprint` algorithm, and a synthetic trace example, read [references/runtime-trace-protocol.md](references/runtime-trace-protocol.md).
 
-For the real adapters (`manifest`, `mcp-proxy`, `hook claude-code`, `adapter codex-exec`, `trace-watch`) and active probes (`probe mcp`, `probe skill`), including hook config, wrapper examples, fixed error codes, and privacy/safety disclosures, read [references/adapters.md](references/adapters.md). The adapter ID/failure-code mapping table is in §8 of [references/runtime-trace-protocol.md](references/runtime-trace-protocol.md).
+For the real adapters (`manifest`, `mcp-proxy`, `hook claude-code`, `adapter codex-exec`, `adapter claude-transcript`, `trace-watch`) and active probes (`probe mcp`, `probe skill`), including hook config, wrapper examples, fixed error codes, and privacy/safety disclosures, read [references/adapters.md](references/adapters.md). The adapter ID/failure-code mapping table is in §8 of [references/runtime-trace-protocol.md](references/runtime-trace-protocol.md).

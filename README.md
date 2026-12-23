@@ -91,6 +91,7 @@ riglint manifest [dir] [--out <path>]   # Print or atomically write the determin
 riglint mcp-proxy --server <name> --trace <file> -- <cmd> [args...]  # Transparent stdio MCP proxy recorder
 riglint hook claude-code --trace <file> # Claude Code hook adapter (JSON on stdin)
 riglint adapter codex-exec --trace <file> [--input <file>]           # Codex exec JSONL adapter
+riglint adapter claude-transcript --trace <file> [--input <file|->]  # Claude Code transcript JSONL adapter
 riglint trace-watch <trace.jsonl> [dir] # Re-analyze a growing trace file
 riglint probe mcp <server-name> [dir]   # Explicit MCP startup + tools/list probe
 riglint probe skill <skill-name> [dir]  # Explicit skill metadata probe (no script execution)
@@ -150,6 +151,9 @@ riglint hook claude-code --project . --trace .riglint/trace.jsonl < hook.json
 # Record a Codex exec JSONL stream from stdin or a file
 codex exec --json "task" | riglint adapter codex-exec --project . --trace .riglint/trace.jsonl
 
+# Record an explicitly supplied Claude Code transcript JSONL (file or stdin; never scans ~/.claude)
+riglint adapter claude-transcript --project . --trace .riglint/trace.jsonl --input session.jsonl
+
 # Watch a growing trace file (snapshot once with --once)
 riglint trace-watch .riglint/trace.jsonl . --once --json
 
@@ -160,7 +164,7 @@ riglint probe skill demo-skill . --json
 
 - **Exit codes**: `0` success; `1` fixed-code failure with stderr `riglint: <CODE>` and no paths, raw tokens, commands, URLs, or tool content. `trace-watch` exits `0` on `--once`, `--max-updates`, or signal cancellation.
 - **Privacy**: traces and probe summaries contain only hashed 12-hex IDs, counts, fixed enums, and clamped durations. All runtime trace, adapter, watch, and probe commands reject `--no-redact`. The trace writer refuses to append to corrupt or half-written traces.
-- **Safety & disclosures**: `mcp-proxy` forwards the child server's stderr byte-for-byte (not recorded in the trace). `probe mcp` launches the configured local MCP server and only skips `tools/call`; the server process itself may access the network. The probe's `configHash` binds `command`/`args`/URL origin+path but not `env`/`cwd`, so post-scan edits to only `env`/`cwd` are not detected. `trace-watch` scans the static baseline once and does not refresh it until restarted. Codex JSONL replay without duration fields yields near-zero durations. `probe skill` reads only in-memory metadata and never executes scripts.
+- **Safety & disclosures**: `mcp-proxy` forwards the child server's stderr byte-for-byte (not recorded in the trace). `probe mcp` launches the configured local MCP server and only skips `tools/call`; the server process itself may access the network. The probe's `configHash` binds `command`/`args`/URL origin+path but not `env`/`cwd`, so post-scan edits to only `env`/`cwd` are not detected. `trace-watch` scans the static baseline once and does not refresh it until restarted. Codex JSONL replay without duration fields yields near-zero durations. `adapter claude-transcript` maps only the documented Claude Code JSONL `tool_use`/`tool_result` structures, ignores unknown line schemas (which can leave a session incomplete), does not infer startup tokens (RL-RUN-06 stays skipped), does not merge sidechain turns into the main turn, and does not deduplicate repeated imports in v1. `probe skill` reads only in-memory metadata and never executes scripts.
 
 See [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters.md) for hook configuration, proxy wrappers, pipeline examples, error codes, and the full privacy disclosures.
 
@@ -210,7 +214,7 @@ See [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters
 
 ## Privacy & Secret-Stripping Architecture
 
-- **Read-only by default**: Static audit, `manifest`, `trace`, `trace-watch`, `hook`, `adapter codex-exec`, and `probe skill` never modify user files, execute scripts, or make network requests. Subprocesses run only for commands you invoke explicitly: `mcp-proxy` runs the command after `--`, and `probe mcp` launches the configured local MCP server (performing only `initialize` + `tools/list`; the server process itself may use the network). riglint itself makes no network requests. `probe skill` never executes skill scripts.
+- **Read-only by default**: Static audit, `manifest`, `trace`, `trace-watch`, `hook`, `adapter codex-exec`, `adapter claude-transcript`, and `probe skill` never modify user files, execute scripts, or make network requests. Subprocesses run only for commands you invoke explicitly: `mcp-proxy` runs the command after `--`, and `probe mcp` launches the configured local MCP server (performing only `initialize` + `tools/list`; the server process itself may use the network). riglint itself makes no network requests. `probe skill` never executes skill scripts.
 - **Allowlist-only MCP parsing**: Raw `env`, `headers`, `oauth`, `args`, `url`, `history`, `userID`, and `email` fields never enter `RigInventory`.
 - **Sensitive path denylist**: Never reads `.env*`, private keys, `.npmrc`, `credentials.json`, `~/.ssh`, or `~/.aws`.
 - **Symlink escape & FIFO guards**: Project containment checked via `realpath` + `path.relative`; non-regular files skipped via `stat.isFile()`.

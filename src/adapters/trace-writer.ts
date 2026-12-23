@@ -1346,12 +1346,20 @@ export class TraceWriter {
   }
 
   append(event: TraceEventInput): RigRuntimeEvent {
+    return this.appendMany([event])[0];
+  }
+
+  appendMany(events: readonly TraceEventInput[]): RigRuntimeEvent[] {
+    if (!Array.isArray(events)) throw writerError('TRACE_WRITER_INVALID_EVENT');
+    if (events.length === 0) return [];
     if (this.closed) throw writerError('TRACE_WRITER_SESSION_CLOSED');
-    // Validate caller input before touching the filesystem so an invalid event
-    // never creates parent directories, lock directories, or a trace file.
-    const prevalidated = buildAppendCandidate(this.sessionId, 0, event);
-    if (validateTraceEventLine(serializeCandidate(prevalidated)) === null) {
-      throw writerError('TRACE_WRITER_INVALID_EVENT');
+    // Validate every caller input before touching the filesystem so an invalid
+    // event never creates parent directories, lock directories, or a trace file.
+    for (const event of events) {
+      const prevalidated = buildAppendCandidate(this.sessionId, 0, event);
+      if (validateTraceEventLine(serializeCandidate(prevalidated)) === null) {
+        throw writerError('TRACE_WRITER_INVALID_EVENT');
+      }
     }
     try {
       return this.withLockedOperation((parent, lock) => {
@@ -1376,10 +1384,15 @@ export class TraceWriter {
           );
           sequence = 1;
         }
-        const candidate = buildAppendCandidate(this.sessionId, sequence, event);
-        batch.push(candidate);
+        const candidates: RigRuntimeEvent[] = [];
+        for (const event of events) {
+          const candidate = buildAppendCandidate(this.sessionId, sequence, event);
+          batch.push(candidate);
+          candidates.push(candidate);
+          sequence += 1;
+        }
         this.commitBatch(parent, lock, state, batch);
-        return candidate;
+        return candidates;
       });
     } catch (err) {
       if (err instanceof TraceWriterError) throw err;

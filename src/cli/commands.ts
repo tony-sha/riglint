@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import type { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { runClaudeHook } from '../adapters/claude-hook.js';
+import { runClaudeTranscriptAdapter } from '../adapters/claude-transcript.js';
 import { runCodexExecAdapter } from '../adapters/codex-exec.js';
 import { createAdapterContext, getLocalRedactOptions } from '../adapters/context.js';
 import { AdapterError, TraceWriterError } from '../adapters/errors.js';
@@ -207,6 +208,7 @@ function fixedTraceInputError(err: unknown): string {
 
 const MAX_HOOK_INPUT_BYTES = 1_048_576;
 const MAX_CODEX_INPUT_BYTES = 10_485_760;
+const MAX_CLAUDE_TRANSCRIPT_INPUT_BYTES = 33_554_432;
 
 function fixedFailureCode(err: unknown, fallback: string): string {
   if (err instanceof AdapterError || err instanceof TraceWriterError) {
@@ -226,7 +228,10 @@ function resolveDirArg(io: CliIo, targetDir: string | null): string {
 async function readStdinBounded(
   io: CliIo,
   maxBytes: number,
-  tooLargeCode: 'HOOK_INPUT_TOO_LARGE' | 'CODEX_INPUT_TOO_LARGE',
+  tooLargeCode:
+    | 'HOOK_INPUT_TOO_LARGE'
+    | 'CODEX_INPUT_TOO_LARGE'
+    | 'CLAUDE_TRANSCRIPT_INPUT_TOO_LARGE',
 ): Promise<Buffer> {
   const source = io.stdin ?? process.stdin;
   if (typeof source === 'string') {
@@ -302,7 +307,10 @@ async function readStdinBounded(
 
 function decodeUtf8Strict(
   bytes: Buffer,
-  invalidCode: 'HOOK_INVALID_INPUT' | 'CODEX_INVALID_INPUT',
+  invalidCode:
+    | 'HOOK_INVALID_INPUT'
+    | 'CODEX_INVALID_INPUT'
+    | 'CLAUDE_TRANSCRIPT_INVALID_INPUT',
   ignoreBom: boolean,
 ): string {
   try {
@@ -502,6 +510,42 @@ async function runCodexExecCli(args: ParsedCliArgs, io: CliIo): Promise<number> 
     return 0;
   } catch (err) {
     writeFixedFailure(io, fixedFailureCode(err, 'ADAPTER_IO_ERROR'));
+    return 1;
+  }
+}
+
+async function runClaudeTranscriptCli(args: ParsedCliArgs, io: CliIo): Promise<number> {
+  try {
+    const projectDir = resolveDirArg(io, args.targetDir);
+    const tracePath = path.resolve(io.cwd, args.tracePath ?? '');
+    if (args.inputPath === null || args.inputPath === '-') {
+      const bytes = await readStdinBounded(
+        io,
+        MAX_CLAUDE_TRANSCRIPT_INPUT_BYTES,
+        'CLAUDE_TRANSCRIPT_INPUT_TOO_LARGE',
+      );
+      const inputText = decodeUtf8Strict(
+        bytes,
+        'CLAUDE_TRANSCRIPT_INVALID_INPUT',
+        false,
+      );
+      runClaudeTranscriptAdapter({
+        projectDir,
+        tracePath,
+        inputText,
+        env: io.env,
+      });
+    } else {
+      runClaudeTranscriptAdapter({
+        projectDir,
+        tracePath,
+        inputPath: path.resolve(io.cwd, args.inputPath),
+        env: io.env,
+      });
+    }
+    return 0;
+  } catch (err) {
+    writeFixedFailure(io, fixedFailureCode(err, 'CLAUDE_TRANSCRIPT_IO_ERROR'));
     return 1;
   }
 }
@@ -791,6 +835,9 @@ export async function runCli(argv: readonly string[], customIo?: Partial<CliIo>)
     return await runHookCli(args, io);
   }
   if (args.command === 'adapter') {
+    if (args.subcommand === 'claude-transcript') {
+      return await runClaudeTranscriptCli(args, io);
+    }
     return await runCodexExecCli(args, io);
   }
   if (args.command === 'trace-watch') {

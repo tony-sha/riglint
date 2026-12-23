@@ -54,6 +54,26 @@ export interface CodexExecResult {
   invalidLines: number;
 }
 
+export interface ClaudeTranscriptOptions {
+  projectDir: string;
+  tracePath: string;
+  inputPath?: string;
+  inputText?: string;
+  env?: Record<string, string | undefined>;
+  nowMs?: () => number;
+}
+
+export interface ClaudeTranscriptResult {
+  handled: boolean;
+  eventsWritten: number;
+  invalidLines: number;
+  ignoredLines: number;
+  complete: boolean;
+  truncated: boolean;
+  mappedSkillActivations: number;
+  mappedMcpCalls: number;
+}
+
 export interface TraceWatchOptions {
   tracePath: string;
   projectDir: string;

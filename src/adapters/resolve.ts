@@ -13,6 +13,8 @@ export type ExternalIdPrefix =
   | 'claude-turn'
   | 'codex-thread'
   | 'codex-stream'
+  | 'claude-transcript-session'
+  | 'claude-transcript-turn'
   | 'hook-state';
 
 export function compareAscii(a: string, b: string): number {

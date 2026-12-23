@@ -12,6 +12,8 @@ export type {
   ClaudeHookResult,
   CodexExecOptions,
   CodexExecResult,
+  ClaudeTranscriptOptions,
+  ClaudeTranscriptResult,
   TraceWatchOptions,
   TraceWatchResult,
   ReadMcpServerLaunchSpecOptions,
@@ -37,6 +39,7 @@ export type { TraceWriterOpenOptions, TraceEventInput } from './trace-writer.js'
 export { runMcpProxy } from './mcp-proxy.js';
 export { runClaudeHook } from './claude-hook.js';
 export { runCodexExecAdapter } from './codex-exec.js';
+export { runClaudeTranscriptAdapter } from './claude-transcript.js';
 export { watchTrace } from '../trace/watch.js';
 export { readMcpServerLaunchSpec } from './mcp-launch.js';
 export { runMcpProbe } from './mcp-probe.js';
