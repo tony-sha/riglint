@@ -516,8 +516,15 @@ function initPlayground(): void {
       0,
     );
 
-    metricScore.textContent = `${report.score.total}/100`;
-    metricGrade.textContent = report.score.grade;
+    const scanIncomplete = report.scanMeta.scanTruncated === true;
+    const lowerBoundLabel =
+      reportLocale === 'zh-CN' ? '不完整扫描 · 下界' : 'incomplete scan · lower bound';
+    metricScore.textContent = scanIncomplete
+      ? `${report.score.total}/100 (${lowerBoundLabel})`
+      : `${report.score.total}/100`;
+    metricGrade.textContent = scanIncomplete
+      ? `${report.score.grade} · ${reportLocale === 'zh-CN' ? '不完整' : 'INCOMPLETE'}`
+      : report.score.grade;
     metricGrade.dataset.grade = report.score.grade;
     metricIssues.textContent = `${report.summary.errors} errors · ${report.summary.warnings} warnings · ${report.summary.infos} info`;
     metricStartup.textContent = `${formatInt(report.contextTax.totalEstimatedStartupTokens)} tok`;
@@ -525,7 +532,11 @@ function initPlayground(): void {
     metricReclaim.textContent = `${formatInt(reclaimable)} tok`;
     metricPct.textContent = `${report.contextTax.pctOf200k}% of 200k · ${report.contextTax.pctOf128k}% of 128k`;
     metricCollisions.textContent = `${report.collisions.length} pair${report.collisions.length === 1 ? '' : 's'}`;
-    metricSkills.textContent = `${report.summary.uniqueSkills} unique / ${report.summary.skills} total skills`;
+    metricSkills.textContent = scanIncomplete
+      ? reportLocale === 'zh-CN'
+        ? `${report.summary.uniqueSkills} 个独立技能（下界）/ ${report.summary.skills} 个总技能`
+        : `${report.summary.uniqueSkills} unique (lower bound) / ${report.summary.skills} total skills`
+      : `${report.summary.uniqueSkills} unique / ${report.summary.skills} total skills`;
 
     renderDietPlan(report);
     staticIframe.srcdoc = html;

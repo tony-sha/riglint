@@ -93,32 +93,50 @@ export function formatMarkdownReport(
     0,
   );
   const tax = safeReport.contextTax;
+  const scanIncomplete =
+    safeReport.scanMeta.scanTruncated === true ||
+    safeReport.score.lowerBound === true ||
+    safeReport.score.incomplete === true;
+  const uniqueIncomplete =
+    scanIncomplete ||
+    safeReport.summary.uniqueSkillsLowerBound === true ||
+    safeReport.summary.uniqueSkillsIncomplete === true;
   const lines: string[] = [];
 
   lines.push(labels.heading);
   lines.push('');
+  const quoteArgs = [
+    Math.round(safeReport.score.total),
+    escMdText(safeReport.score.grade),
+    escMdCode(safeReport.mode),
+    safeReport.redacted ? labels.redacted : labels.unredacted,
+    escMdCode(`v${safeReport.toolVersion}`),
+  ] as const;
   lines.push(
-    labels.quoteLine(
-      Math.round(safeReport.score.total),
-      escMdText(safeReport.score.grade),
-      escMdCode(safeReport.mode),
-      safeReport.redacted ? labels.redacted : labels.unredacted,
-      escMdCode(`v${safeReport.toolVersion}`),
-    ),
+    scanIncomplete
+      ? labels.quoteLineIncomplete(...quoteArgs)
+      : labels.quoteLine(...quoteArgs),
   );
   lines.push('');
+  if (scanIncomplete) {
+    lines.push(labels.scanTruncatedNote);
+    lines.push('');
+  }
 
   // KPI Summary Table
   lines.push(labels.kpiHeader);
   lines.push(`| :--- | ---: | :--- |`);
+  const scoreRowArgs = [
+    Math.round(safeReport.score.total),
+    escMdText(safeReport.score.grade),
+    safeReport.summary.errors,
+    safeReport.summary.warnings,
+    safeReport.summary.infos,
+  ] as const;
   lines.push(
-    labels.kpiScoreRow(
-      Math.round(safeReport.score.total),
-      escMdText(safeReport.score.grade),
-      safeReport.summary.errors,
-      safeReport.summary.warnings,
-      safeReport.summary.infos,
-    ),
+    scanIncomplete
+      ? labels.kpiScoreRowIncomplete(...scoreRowArgs)
+      : labels.kpiScoreRow(...scoreRowArgs),
   );
   lines.push(
     labels.kpiTaxRow(
@@ -133,12 +151,15 @@ export function formatMarkdownReport(
       formatUsd(tax.estCostPer1000TurnsCachedUsd),
     ),
   );
+  const collisionRowArgs = [
+    safeReport.collisions.length,
+    safeReport.summary.uniqueSkills,
+    safeReport.summary.skills,
+  ] as const;
   lines.push(
-    labels.kpiCollisionsRow(
-      safeReport.collisions.length,
-      safeReport.summary.uniqueSkills,
-      safeReport.summary.skills,
-    ),
+    uniqueIncomplete
+      ? labels.kpiCollisionsRowIncomplete(...collisionRowArgs)
+      : labels.kpiCollisionsRow(...collisionRowArgs),
   );
   lines.push(labels.kpiReclaimRow(formatInt(reclaimableStartup)));
   lines.push('');
@@ -203,12 +224,14 @@ export function formatMarkdownReport(
     lines.push(labels.findingsHeader);
     lines.push(`| :--- | :--- | :--- | :--- | :--- |`);
     for (const f of visible) {
-      const loc = f.locations[0]
-        ? `${f.locations[0].path}${f.locations[0].line !== undefined ? `:${f.locations[0].line}` : ''}`
-        : '—';
+      const loc = f.aggregation
+        ? labels.aggregateLocation(f.aggregation.total, f.aggregation.samples, f.aggregation.omitted)
+        : f.locations[0]
+          ? `${f.locations[0].path}${f.locations[0].line !== undefined ? `:${f.locations[0].line}` : ''}`
+          : '—';
       const sevDisplay = locale === 'zh-CN' ? getSeverityLabel(f.severity, locale) : f.severity.toUpperCase();
       lines.push(
-        `| ${escMdText(sevDisplay)} | ${escMdCode(f.ruleId)} | ${escMdCell(f.title)} | ${loc === '—' ? '—' : escMdCode(loc)} | ${escMdCell(f.suggestion)} |`,
+        `| ${escMdText(sevDisplay)} | ${escMdCode(f.ruleId)} | ${escMdCell(f.title)} | ${loc === '—' ? '—' : f.aggregation ? escMdText(loc) : escMdCode(loc)} | ${escMdCell(f.suggestion)} |`,
       );
     }
     if (sorted.length > visible.length) {

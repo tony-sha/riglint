@@ -135,13 +135,16 @@ export function renderScoreGaugeSvg(score: ScoreBreakdown, locale: ReportLocale 
   const total = Math.round(clamp(score.total, 0, 100));
   const grade = escapeText(score.grade);
   const accent = scoreColor(total);
+  const incomplete = score.lowerBound === true || score.incomplete === true;
 
   const cx = 112;
   const cy = 104;
   const r = 58;
   const circumference = 2 * Math.PI * r;
   const dashOffset = circumference * (1 - total / 100);
-  const descId = `rl-g-desc-${shortHash(`score:${total}:${score.grade}`)}`;
+  const descId = `rl-g-desc-${shortHash(
+    incomplete ? `score:${total}:${score.grade}:incomplete` : `score:${total}:${score.grade}`,
+  )}`;
 
   const pillarRows: string[] = [];
   PILLAR_IDS.forEach((pillarId, idx) => {
@@ -172,7 +175,9 @@ export function renderScoreGaugeSvg(score: ScoreBreakdown, locale: ReportLocale 
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 200" width="640" height="200" role="img" aria-labelledby="${descId}">`,
-    `  <title id="${descId}">${escapeText(labels.scoreTitle(total, score.grade))}</title>`,
+    `  <title id="${descId}">${escapeText(
+      incomplete ? labels.scoreTitleIncomplete(total, score.grade) : labels.scoreTitle(total, score.grade),
+    )}</title>`,
     `  <rect x="0.5" y="0.5" width="639" height="199" rx="12" fill="var(--rl-surface, #faf8f5)" stroke="var(--rl-border, #e2dcd3)"/>`,
     `  <text x="24" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="${headingSpacing}" fill="var(--rl-muted, #5c574f)">${escapeText(labels.scoreHeading)}</text>`,
     `  <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--rl-surface-alt, #ebe6de)" stroke-width="13"/>`,
@@ -181,8 +186,12 @@ export function renderScoreGaugeSvg(score: ScoreBreakdown, locale: ReportLocale 
       : '',
     `  <text x="${cx}" y="${cy - 2}" text-anchor="middle" font-family="${SVG_FONT}" font-size="34" font-weight="700" fill="var(--rl-ink, #181715)">${total}</text>`,
     `  <text x="${cx}" y="${cy + 16}" text-anchor="middle" font-family="${SVG_MONO}" font-size="10.5" fill="var(--rl-muted, #5c574f)">/ 100</text>`,
-    `  <rect x="${cx - 31}" y="${cy + 25}" width="62" height="19" rx="9.5" fill="${accent}"/>`,
-    `  <text x="${cx}" y="${cy + 38}" text-anchor="middle" font-family="${SVG_FONT}" font-size="9.5" font-weight="700" letter-spacing="${pillSpacing}" fill="#ffffff">${escapeText(labels.gradePill(grade))}</text>`,
+    (() => {
+      const pillText = incomplete ? labels.gradePillIncomplete(grade) : labels.gradePill(grade);
+      const pillWidth = incomplete ? (locale === 'zh-CN' ? 84 : 124) : 62;
+      const pillFontSize = incomplete ? 8.5 : 9.5;
+      return `  <rect x="${cx - pillWidth / 2}" y="${cy + 25}" width="${pillWidth}" height="19" rx="9.5" fill="${accent}"/>\n  <text x="${cx}" y="${cy + 38}" text-anchor="middle" font-family="${SVG_FONT}" font-size="${pillFontSize}" font-weight="700" letter-spacing="${pillSpacing}" fill="#ffffff">${escapeText(pillText)}</text>`;
+    })(),
     `  <line x1="224" y1="26" x2="224" y2="174" stroke="var(--rl-border, #e2dcd3)" stroke-width="1"/>`,
     `  <text x="250" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="${headingSpacing}" fill="var(--rl-muted, #5c574f)">${escapeText(labels.pillarBreakdownHeading)}</text>`,
     ...pillarRows.filter(Boolean).map((line) => `  ${line}`),

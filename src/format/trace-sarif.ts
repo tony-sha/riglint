@@ -181,6 +181,12 @@ export function formatTraceSarifReport(report: RigLintTraceReport): string {
   );
 
   const results = [...staticResults, ...runtimeResults];
+  const baselineIncomplete =
+    report.baseline.scanMeta.scanTruncated === true ||
+    report.baseline.score.lowerBound === true ||
+    report.baseline.score.incomplete === true ||
+    report.baseline.summary.uniqueSkillsLowerBound === true ||
+    report.baseline.summary.uniqueSkillsIncomplete === true;
 
   const sarif = {
     $schema: SARIF_SCHEMA,
@@ -201,6 +207,15 @@ export function formatTraceSarifReport(report: RigLintTraceReport): string {
           mode: report.baseline.mode,
           score: report.baseline.score.total,
           grade: report.baseline.score.grade,
+          ...(baselineIncomplete
+            ? {
+                incompleteScan: true,
+                scoreLowerBound: true,
+                scoreIncomplete: true,
+                uniqueSkillsLowerBound: true,
+                uniqueSkillsIncomplete: true,
+              }
+            : {}),
           trace: {
             baselineStatus: report.runtime.traceMeta.baselineStatus,
             totalSessions: report.runtime.traceMeta.totalSessions,

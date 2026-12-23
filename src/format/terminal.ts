@@ -142,9 +142,20 @@ export function formatTerminalReport(
   lines.push(dim('─'.repeat(78)));
 
   // Health Score + Pillars
+  const scanIncomplete =
+    safeReport.scanMeta.scanTruncated === true ||
+    safeReport.score.lowerBound === true ||
+    safeReport.score.incomplete === true;
+  const uniqueIncomplete =
+    scanIncomplete ||
+    safeReport.summary.uniqueSkillsLowerBound === true ||
+    safeReport.summary.uniqueSkillsIncomplete === true;
   const scoreVal = Math.round(Math.max(0, Math.min(100, safeReport.score.total)));
   const scoreBar = renderBar(scoreVal / 100, 24);
-  const gradeBadge = wrapAnsi(gradeColor(safeReport.score.grade), `${scoreVal}/100 (${safeReport.score.grade})`, useColor);
+  const scoreText = scanIncomplete
+    ? `${scoreVal}/100 (${safeReport.score.grade}) · ${labels.incompleteScanLowerBound}`
+    : `${scoreVal}/100 (${safeReport.score.grade})`;
+  const gradeBadge = wrapAnsi(gradeColor(safeReport.score.grade), scoreText, useColor);
   lines.push(`${labels.healthScore} [${scoreBar}] ${gradeBadge}`);
 
   const pillarLine = PILLAR_IDS.map((id) => {
@@ -168,7 +179,7 @@ export function formatTerminalReport(
   );
 
   lines.push(
-    `${labels.inventory} ${labels.inventoryLine(safeReport.summary.instructionFiles, safeReport.summary.skills, safeReport.summary.uniqueSkills, safeReport.summary.mcpServers, safeReport.summary.enabledMcpServers)}`,
+    `${labels.inventory} ${labels.inventoryLine(safeReport.summary.instructionFiles, safeReport.summary.skills, safeReport.summary.uniqueSkills, safeReport.summary.mcpServers, safeReport.summary.enabledMcpServers, uniqueIncomplete)}`,
   );
   lines.push(
     `${labels.summary} ${labels.summaryLine(safeReport.summary.errors, safeReport.summary.warnings, safeReport.summary.infos, safeReport.collisions.length)}`,
@@ -219,8 +230,9 @@ export function formatTerminalReport(
         `  ${severityTag(f.severity, useColor, locale)} ${bold(clean(f.ruleId))}  ${clean(f.title)}`,
       );
       if (locStr) lines.push(`       ${dim(locStr)}`);
+      if (f.aggregation) lines.push(`       ${dim(clean(f.message))}`);
       if (options?.verbose === true) {
-        lines.push(`       ${clean(f.message)}`);
+        if (!f.aggregation) lines.push(`       ${clean(f.message)}`);
         if (f.evidence) lines.push(`       ${dim(`${labels.evidencePrefix} ${clean(f.evidence)}`)}`);
         lines.push(`       ${dim(`${labels.fixPrefix} ${clean(f.suggestion)}`)}`);
       }

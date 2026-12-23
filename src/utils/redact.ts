@@ -196,6 +196,8 @@ export function redactReport(report: RigLintReport, opts?: RedactOptions): RigLi
     score: {
       total: report.score.total,
       grade: report.score.grade,
+      ...(report.score.lowerBound !== undefined ? { lowerBound: report.score.lowerBound } : {}),
+      ...(report.score.incomplete !== undefined ? { incomplete: report.score.incomplete } : {}),
       pillars: {
         'context-budget': { ...report.score.pillars['context-budget'] },
         'trigger-clarity': { ...report.score.pillars['trigger-clarity'] },
@@ -221,6 +223,15 @@ export function redactReport(report: RigLintReport, opts?: RedactOptions): RigLi
       suggestion: redact(f.suggestion),
       estimatedStartupTokensSaved: f.estimatedStartupTokensSaved,
       estimatedOnDemandTokensSaved: f.estimatedOnDemandTokensSaved,
+      ...(f.aggregation !== undefined
+        ? {
+            aggregation: {
+              total: f.aggregation.total,
+              samples: f.aggregation.samples.map(redact),
+              omitted: f.aggregation.omitted,
+            },
+          }
+        : {}),
     })),
     collisions: report.collisions.map((c) => ({
       skillA: redact(c.skillA),

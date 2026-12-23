@@ -23,6 +23,7 @@ import {
   getGlobalMcpConfigSpecs,
   getGlobalSkillRoots,
   isContainedInRoot,
+  isIgnoredArtifactPath,
   isIgnoredProjectDir,
   isOsJunk,
   isSensitivePath,
@@ -295,6 +296,7 @@ function readBundleFiles(
       const childAbs = path.join(dirAbs, entry.name);
       const childRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
 
+      if (isIgnoredArtifactPath(childRel)) continue;
       if (isSensitivePath(childRel)) continue;
 
       let childReal: string;

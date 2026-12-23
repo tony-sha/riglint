@@ -47,6 +47,7 @@ export interface TraceUiLabels {
   estimatorVersion: string;
   traceTruncated: string;
   stopReason: string;
+  incompleteScanLowerBound: string;
 
   // Runtime overview metrics
   totalSessions: string;
@@ -202,6 +203,7 @@ const EN: TraceUiLabels = {
   estimatorVersion: 'Token estimator',
   traceTruncated: 'Trace truncated',
   stopReason: 'Stop reason',
+  incompleteScanLowerBound: 'incomplete scan · lower bound',
 
   totalSessions: 'Sessions',
   completeSessions: 'Complete',
@@ -379,6 +381,7 @@ const ZH_CN: TraceUiLabels = {
   estimatorVersion: 'Token 估算器',
   traceTruncated: '轨迹已截断',
   stopReason: '停止原因',
+  incompleteScanLowerBound: '不完整扫描 · 下界',
 
   totalSessions: '会话数',
   completeSessions: '完整',
