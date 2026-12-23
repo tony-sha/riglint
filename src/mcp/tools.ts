@@ -5,13 +5,23 @@ import * as path from 'node:path';
 import { auditInventory } from '../analyze/index.js';
 import { scanRig } from '../discover/index.js';
 import { formatMarkdownReport, formatSarifReport } from '../format/index.js';
-import { normalizeLocaleOption } from '../i18n/index.js';
+import {
+  collectInventoryLocaleTexts,
+  detectLocaleStatsFromTexts,
+  normalizeLocaleOption,
+} from '../i18n/index.js';
 import { renderHtmlReport } from '../render/index.js';
+import { analyzeRuntimeTrace } from '../trace/analyze.js';
+import { filterInventory } from '../trace/fingerprint.js';
+import { redactTraceReport } from '../trace/redact.js';
 import type { RedactOptions, RigInventory, RigLintReport } from '../types/index.js';
+import type { RigLintTraceReport } from '../types/runtime.js';
 import { redactReport } from '../utils/index.js';
 import { WriteSandbox, WriteSandboxError } from './sandbox.js';
 
 export const MAX_TOOL_RESPONSE_BYTES = 18 * 1024; // 18 KiB compact guard
+export const MAX_TRACE_TEXT_BYTES = 10_485_760; // 10 MiB (design §3.1)
+export const MAX_TRACE_PHYSICAL_LINES = 100_000;
 
 export interface McpToolAnnotations {
   readOnlyHint: boolean;
@@ -164,6 +174,34 @@ export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = Object.fre
       openWorldHint: false,
     },
   },
+  {
+    name: 'riglint_runtime_trace',
+    description:
+      'Analyze an explicit Agent runtime trace JSONL against the static rig baseline. Read-only, redacted, and size-bounded; returns compact runtime statistics and dynamic findings.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        traceText: { type: 'string', description: 'Raw JSONL runtime trace text (UTF-8, up to 10 MiB / 100,000 lines).' },
+        targetDir: { type: 'string', minLength: 1, description: 'Project directory used for the static baseline (defaults to cwd).' },
+        projectOnly: { type: 'boolean', description: 'Use only project files for the baseline view.' },
+        globalOnly: { type: 'boolean', description: 'Use only global agent configs for the baseline view.' },
+        deterministic: { type: 'boolean', description: 'Omit wall-clock timestamp for reproducible output.' },
+        lang: {
+          type: 'string',
+          enum: ['en', 'zh-CN', 'auto'],
+          description: 'Report language (auto detects baseline content).',
+        },
+      },
+      required: ['traceText', 'targetDir'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
 ]);
 
 function normalizePathForCheck(p: string): string {
@@ -229,6 +267,12 @@ export function compactToolPayload(
   payload: Record<string, unknown>,
   maxBytes: number = MAX_TOOL_RESPONSE_BYTES,
 ): string {
+  // Trace envelopes carry top-level baseline + runtime and need a dedicated
+  // totals-injection / fixed-order array truncation strategy (design v4 §7.3).
+  if (isTraceEnvelope(payload)) {
+    return compactTraceEnvelope(payload, maxBytes);
+  }
+
   const serializedInitial = JSON.stringify(payload);
   if (Buffer.byteLength(serializedInitial, 'utf8') <= maxBytes) {
     return serializedInitial;
@@ -291,11 +335,235 @@ export function compactToolPayload(
   return JSON.stringify(fallback);
 }
 
+// ---------------------------------------------------------------------------
+// Trace-envelope compaction (design v4 §7.3)
+// ---------------------------------------------------------------------------
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function asFiniteNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function isTraceEnvelope(payload: Record<string, unknown>): boolean {
+  return asRecord(payload.baseline) !== null && asRecord(payload.runtime) !== null;
+}
+
+/** Count physical lines per design §3.1: split on 0x0A and drop the empty
+ *  trailing segment produced by a final newline. Empty lines still count. */
+export function countPhysicalTraceLines(text: string): number {
+  const parts = text.split('\n');
+  if (parts.length > 0 && parts[parts.length - 1] === '') {
+    parts.pop();
+  }
+  return parts.length;
+}
+
+export function computeTraceTotals(runtime: Record<string, unknown>): Record<string, number> {
+  const eventCounts = asRecord(runtime.eventCounts);
+  const droppedEvents = asRecord(runtime.droppedEvents);
+  const skillActivations = asArray(runtime.skillActivations);
+  let totalSkillActivations = 0;
+  for (const entry of skillActivations) {
+    const rec = asRecord(entry);
+    if (rec) totalSkillActivations += asFiniteNumber(rec.activations);
+  }
+  return {
+    totalSessions: asArray(runtime.sessions).length,
+    totalEvents: asFiniteNumber(eventCounts?.total),
+    totalSkillActivations,
+    totalMcpServers: asArray(runtime.mcpStats).length,
+    totalUnknownRefs: asArray(runtime.unknownReferences).length,
+    totalDroppedEvents: asFiniteNumber(droppedEvents?.total),
+  };
+}
+
+// Fixed truncation order (design §7.3). Earlier arrays are drained first.
+const TRACE_ARRAY_ORDER: ReadonlyArray<{ container: 'baseline' | 'runtime'; key: string }> = [
+  { container: 'baseline', key: 'findings' },
+  { container: 'baseline', key: 'collisions' },
+  { container: 'baseline', key: 'driftMatrix' },
+  { container: 'baseline', key: 'dietPlan' },
+  { container: 'runtime', key: 'findings' },
+  { container: 'runtime', key: 'sessions' },
+  { container: 'runtime', key: 'mcpStats' },
+  { container: 'runtime', key: 'skillActivations' },
+  { container: 'runtime', key: 'tokenComparison' },
+  { container: 'runtime', key: 'unknownReferences' },
+];
+
+function compactTraceEnvelope(
+  payload: Record<string, unknown>,
+  maxBytes: number,
+): string {
+  const baselineSrc = asRecord(payload.baseline) ?? {};
+  const runtimeSrc = asRecord(payload.runtime) ?? {};
+  const totals = computeTraceTotals(runtimeSrc);
+
+  // Shallow-clone the two containers so truncation never mutates the input.
+  const baseline: Record<string, unknown> = { ...baselineSrc };
+  const runtime: Record<string, unknown> = { ...runtimeSrc };
+  runtime.totals = totals;
+  // The transport envelope carries the compaction marker; the field is part of
+  // the frozen RigRuntimeReport type and is required by the Pi/MCP contract.
+  runtime.compacted = true;
+
+  const work: Record<string, unknown> = { ...payload, baseline, runtime };
+
+  const serialized = JSON.stringify(work);
+  if (Buffer.byteLength(serialized, 'utf8') <= maxBytes) {
+    return serialized;
+  }
+
+  // Shrink the first non-empty array in the fixed order, keeping its head.
+  for (let guard = 0; guard < 5000; guard += 1) {
+    const candidate = JSON.stringify(work);
+    if (Buffer.byteLength(candidate, 'utf8') <= maxBytes) {
+      return candidate;
+    }
+    let target: { container: 'baseline' | 'runtime'; key: string } | null = null;
+    for (const spec of TRACE_ARRAY_ORDER) {
+      const container = spec.container === 'baseline' ? baseline : runtime;
+      const value = container[spec.key];
+      if (Array.isArray(value) && value.length > 0) {
+        target = spec;
+        break;
+      }
+    }
+    if (!target) {
+      break; // every ordered array is empty; fall through to fixed fallback
+    }
+    const container = target.container === 'baseline' ? baseline : runtime;
+    const arr = container[target.key] as unknown[];
+    const nextLength = arr.length > 1 ? Math.floor(arr.length / 2) : 0;
+    container[target.key] = arr.slice(0, nextLength);
+  }
+
+  // Fixed guaranteed-small fallback (design §7.3).
+  const fallbackBaseline = {
+    summary: baseline.summary,
+    score: baseline.score,
+    scanMeta: baseline.scanMeta,
+  };
+  const fallbackRuntime = {
+    traceMeta: runtime.traceMeta,
+    eventCounts: runtime.eventCounts,
+    coverage: runtime.coverage,
+    droppedEvents: runtime.droppedEvents,
+    totals,
+    compacted: true,
+  };
+  const fallback: Record<string, unknown> = {
+    schemaVersion: payload.schemaVersion,
+    toolVersion: payload.toolVersion,
+    redacted: payload.redacted,
+    truncated: true,
+    baseline: fallbackBaseline,
+    runtime: fallbackRuntime,
+  };
+  return JSON.stringify(fallback);
+}
+
 function errorResult(message: string): McpToolResult {
   return {
     isError: true,
     content: [{ type: 'text', text: message }],
   };
+}
+
+class TraceToolError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'TraceToolError';
+    this.code = code;
+  }
+}
+
+const TRACE_ALLOWED_KEYS = new Set([
+  'traceText',
+  'targetDir',
+  'projectOnly',
+  'globalOnly',
+  'deterministic',
+  'lang',
+]);
+
+function resolveTraceLocale(
+  lang: 'en' | 'zh-CN' | 'auto',
+  inventory: RigInventory,
+): 'en' | 'zh-CN' {
+  if (lang === 'en' || lang === 'zh-CN') {
+    return lang;
+  }
+  // MCP never consults process locale/env; detect from baseline text only.
+  const stats = detectLocaleStatsFromTexts(collectInventoryLocaleTexts(inventory));
+  return stats.cjkChars > 0 ? 'zh-CN' : 'en';
+}
+
+function validateTraceArguments(rawArgs: Record<string, unknown>): {
+  traceText: string;
+  targetDir: string;
+  projectOnly: boolean;
+  globalOnly: boolean;
+  deterministic: boolean;
+  lang: 'en' | 'zh-CN' | 'auto';
+} {
+  for (const key of Object.keys(rawArgs)) {
+    if (!TRACE_ALLOWED_KEYS.has(key)) {
+      throw new TraceToolError('INVALID_ARGUMENTS', 'Invalid arguments for riglint_runtime_trace.');
+    }
+  }
+
+  if (typeof rawArgs.traceText !== 'string') {
+    throw new TraceToolError('INVALID_ARGUMENTS', 'traceText must be a string.');
+  }
+  const traceText = rawArgs.traceText;
+
+  if (typeof rawArgs.targetDir !== 'string' || rawArgs.targetDir.trim() === '') {
+    throw new TraceToolError('INVALID_ARGUMENTS', 'targetDir must be a non-empty string.');
+  }
+  const targetDir = rawArgs.targetDir;
+
+  const projectOnly = rawArgs.projectOnly === undefined ? false : rawArgs.projectOnly;
+  const globalOnly = rawArgs.globalOnly === undefined ? false : rawArgs.globalOnly;
+  if (typeof projectOnly !== 'boolean' || typeof globalOnly !== 'boolean') {
+    throw new TraceToolError('INVALID_ARGUMENTS', 'projectOnly and globalOnly must be booleans.');
+  }
+  if (projectOnly && globalOnly) {
+    throw new TraceToolError('INVALID_ARGUMENTS', 'Cannot combine projectOnly and globalOnly.');
+  }
+
+  const deterministic = rawArgs.deterministic === undefined ? false : rawArgs.deterministic;
+  if (typeof deterministic !== 'boolean') {
+    throw new TraceToolError('INVALID_ARGUMENTS', 'deterministic must be a boolean.');
+  }
+
+  let lang: 'en' | 'zh-CN' | 'auto' = 'auto';
+  if (rawArgs.lang !== undefined) {
+    if (rawArgs.lang !== 'en' && rawArgs.lang !== 'zh-CN' && rawArgs.lang !== 'auto') {
+      throw new TraceToolError('INVALID_ARGUMENTS', 'lang must be one of "en", "zh-CN", or "auto".');
+    }
+    lang = rawArgs.lang;
+  }
+
+  // Size budgets (design §3.1): inclusive boundaries; only excess rejects.
+  if (Buffer.byteLength(traceText, 'utf8') > MAX_TRACE_TEXT_BYTES) {
+    throw new TraceToolError('TRACE_TOO_LARGE', 'Trace text exceeds the maximum size.');
+  }
+  if (countPhysicalTraceLines(traceText) > MAX_TRACE_PHYSICAL_LINES) {
+    throw new TraceToolError('TRACE_LINE_LIMIT', 'Trace text exceeds the maximum line count.');
+  }
+
+  return { traceText, targetDir, projectOnly, globalOnly, deterministic, lang };
 }
 
 function okJsonResult(payload: Record<string, unknown>): McpToolResult {
@@ -355,6 +623,63 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
     });
     const report = redactReport(rawReport, getRedactOpts(inventory));
     return { inventory, report };
+  }
+
+  function runRuntimeTrace(rawArgs: Record<string, unknown>): RigLintTraceReport {
+    const validated = validateTraceArguments(rawArgs);
+
+    let resolvedTarget: string;
+    try {
+      const rawTarget = path.resolve(cwd, validated.targetDir);
+      resolvedTarget = validateAuditTargetDir(rawTarget, options?.homeDir);
+    } catch {
+      throw new TraceToolError('TARGET_INVALID', 'Target directory is not allowed or invalid.');
+    }
+
+    let fullInventory: RigInventory;
+    let baselineInventory: RigInventory;
+    try {
+      // One full scan; the project/global view is produced by filterInventory.
+      fullInventory = scanRig({
+        projectRoot: resolvedTarget,
+        includeProject: true,
+        includeGlobal: true,
+        homeDir: options?.homeDir,
+        env,
+      });
+      baselineInventory = filterInventory(fullInventory, {
+        projectOnly: validated.projectOnly,
+        globalOnly: validated.globalOnly,
+      });
+    } catch {
+      throw new TraceToolError('SCAN_FAILED', 'Failed to scan the target directory.');
+    }
+
+    const locale = resolveTraceLocale(validated.lang, baselineInventory);
+    let baseline: RigLintReport;
+    let rawTraceReport: RigLintTraceReport;
+    try {
+      baseline = auditInventory(baselineInventory, {
+        lang: locale,
+        generatedAt: validated.deterministic ? null : new Date().toISOString(),
+        toolVersion,
+      });
+      rawTraceReport = analyzeRuntimeTrace({
+        traceText: validated.traceText,
+        baseline,
+        baselineInventory,
+        fullInventory,
+        locale,
+      });
+    } catch {
+      throw new TraceToolError('SCAN_FAILED', 'Failed to analyze the runtime trace.');
+    }
+
+    try {
+      return redactTraceReport(rawTraceReport, getRedactOpts(baselineInventory));
+    } catch {
+      throw new TraceToolError('SCAN_FAILED', 'Failed to redact the runtime trace report.');
+    }
   }
 
   return {
@@ -453,10 +778,18 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
             });
           }
 
+          case 'riglint_runtime_trace': {
+            const traceReport = runRuntimeTrace(args);
+            return okJsonResult(traceReport as unknown as Record<string, unknown>);
+          }
+
           default:
             return errorResult(`Unknown tool: ${name}`);
         }
       } catch (err) {
+        if (err instanceof TraceToolError) {
+          return errorResult(`${err.code}: ${err.message}`);
+        }
         if (err instanceof WriteSandboxError) {
           return errorResult(`${err.code}: ${err.message}`);
         }

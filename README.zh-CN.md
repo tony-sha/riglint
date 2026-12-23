@@ -69,6 +69,7 @@ riglint plan [dir]                      # 输出按收益排序的 Context 瘦�
 riglint skill-check <skill-dir>         # 审计单个 SKILL.md 目录
 riglint preset bloated-monorepo         # 运行内置合成演示预设
 riglint mcp [--output-dir <dir>]        # 启动双帧协议 stdio MCP 服务
+riglint trace <trace.jsonl> [dir]       # 将 Agent 运行轨迹与静态基线对照分析
 ```
 
 常用参数：`--project-only` / `--no-global`、`--global-only`、`--strict`、`--min-score <0-100>`、`--max-startup-tokens <n>`、`--json`、`--markdown`、`--sarif`、`--html <path>`、`--json-out <path>`、`--sarif-out <path>`、`--plan`、`--deterministic`、`--no-color`。
@@ -76,6 +77,25 @@ riglint mcp [--output-dir <dir>]        # 启动双帧协议 stdio MCP 服务
 安全不变量：`--no-redact` 仅允许本地终端查看；只要与 `--html`、`--markdown`、`--sarif`、`--json`、`--json-out`、`--sarif-out` 或 `mcp` 组合，CLI 会立即以退出码 `1` 硬拒绝。
 
 退出码：`0` 通过 · `1` 参数/安全/运行错误 · `2` 严格模式失败（存在 `error` 或总分低于 `--min-score`）。
+
+---
+
+## 运行时轨迹分析（第一阶段）
+
+`riglint trace` 将显式的 Agent 轨迹 JSONL 文件与 `riglint scan` 使用的同一份静态基线对照审计。静态 18 条规则保持不变；轨迹侧新增 6 条动态规则 `RL-RUN-01` .. `RL-RUN-06`（未知引用、启动 token 漂移、MCP 运行时失败、会话覆盖、已启用但未使用的 MCP 服务、会话结构）。轨迹输出始终脱敏，`--no-redact` 在所有形式下硬拒绝。
+
+```bash
+riglint trace run.jsonl                 # 终端报告（已脱敏）
+riglint trace run.jsonl --markdown      # Markdown 输出到 stdout
+riglint trace run.jsonl --sarif         # 24 条规则的 SARIF 2.1.0（18 静态 + 6 运行时）
+riglint trace run.jsonl --html trace.html --json-out trace.json
+riglint trace run.jsonl --strict --fail-on warn --min-score 80
+riglint trace run.jsonl /path/to/project --project-only --lang zh-CN
+```
+
+轨迹协议为扁平、字段白名单的 JSONL 事件格式（6 类事件、每行 ≤16 字段、≤4 KiB/行、单文件 ≤10 MiB / 100,000 行）。非法行只计入 `droppedEvents`，不会中断扫描；文件级输入错误以固定信息返回退出码 `1`，不回显路径或行内容。`trace` 使用独立的 `evaluateTraceExitCode`：`--strict` / `--fail-on error` 门禁静态与动态 `error`；`--fail-on warn` 额外门禁 `warn`（并隐含 `--strict`）；`--min-score` 只作用于 `baseline.score.total`。基线不匹配仅产生诊断，不作为门禁。
+
+完整事件白名单、预算、`baselineFingerprint` 算法与合成示例见 [`skills/riglint/references/runtime-trace-protocol.md`](skills/riglint/references/runtime-trace-protocol.md)。
 
 ---
 

@@ -41,7 +41,7 @@ function createMockPiApi() {
 }
 
 describe('Native Pi 1.10.0 extension', () => {
-  it('registers 4 concise promptSnippet tools and /riglint + /riglint-plan commands', async () => {
+  it('registers 5 concise promptSnippet tools and /riglint + /riglint-plan + /riglint-trace commands', async () => {
     const { api, tools, commands, messages } = createMockPiApi();
     registerRiglintExtension(api);
 
@@ -50,13 +50,14 @@ describe('Native Pi 1.10.0 extension', () => {
       'riglint_context_tax',
       'riglint_skill_collisions',
       'riglint_export_report',
+      'riglint_runtime_trace',
     ]);
     for (const tool of tools.values()) {
       expect(tool.promptSnippet.length).toBeGreaterThan(10);
       expect(tool.promptSnippet.length).toBeLessThanOrEqual(120);
     }
 
-    expect([...commands.keys()]).toEqual(['riglint', 'riglint-plan']);
+    expect([...commands.keys()]).toEqual(['riglint', 'riglint-plan', 'riglint-trace']);
 
     // Default fail-closed write sandbox when RIGLINT_OUTPUT_DIR is unset
     const exportTool = tools.get('riglint_export_report')!;
@@ -91,7 +92,7 @@ describe('Native Pi 1.10.0 extension', () => {
   it('dual-path extensions/riglint.ts loader registers the extension cleanly', async () => {
     const { api, tools, commands } = createMockPiApi();
     await loadRiglintExtension(api);
-    expect(tools.size).toBe(4);
-    expect(commands.size).toBe(2);
+    expect(tools.size).toBe(5);
+    expect(commands.size).toBe(3);
   });
 });

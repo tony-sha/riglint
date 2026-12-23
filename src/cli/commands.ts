@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { auditInventory } from '../analyze/index.js';
 import { scanRig, scanSkillDir } from '../discover/index.js';
 import { formatMarkdownReport, formatSarifReport, formatTerminalReport } from '../format/index.js';
+import { formatTraceMarkdownReport } from '../format/trace-markdown.js';
+import { formatTraceSarifReport } from '../format/trace-sarif.js';
+import { formatTraceTerminalReport } from '../format/trace-terminal.js';
 import { startMcpStdioServer } from '../mcp/index.js';
 import {
   collectInventoryLocaleTexts,
@@ -15,7 +18,13 @@ import {
 } from '../i18n/index.js';
 import { getPresetInventory } from '../presets/index.js';
 import { renderHtmlReport } from '../render/index.js';
+import { renderTraceHtmlReport } from '../render/trace-html.js';
+import { analyzeRuntimeTrace } from '../trace/analyze.js';
+import { filterInventory } from '../trace/fingerprint.js';
+import { readTraceFile } from '../trace/file.js';
+import { redactTraceReport } from '../trace/redact.js';
 import type { AuditOptions, RedactOptions, ReportLocale, RigInventory, RigLintReport } from '../types/index.js';
+import { TraceInputError, type RigLintTraceReport } from '../types/runtime.js';
 import { redactReport } from '../utils/index.js';
 import { CliArgError, formatHelpText, parseCliArgs, type ParsedCliArgs } from './args.js';
 
@@ -148,6 +157,196 @@ function evaluateExitCode(report: RigLintReport, args: ParsedCliArgs): number {
   return 0;
 }
 
+export interface TraceExitCodeOptions {
+  strict?: boolean;
+  failOn?: 'error' | 'warn' | null;
+  minScore?: number | null;
+}
+
+/**
+ * Trace-specific gate evaluation (design v4 §7.2). Independent of the static
+ * evaluateExitCode so the existing static behaviour is byte-for-byte unchanged.
+ * Every enabled gate is evaluated; any failure yields 2. Baseline mismatch is
+ * a diagnostic only and never gates.
+ */
+export function evaluateTraceExitCode(
+  report: RigLintTraceReport,
+  options: TraceExitCodeOptions,
+): number {
+  let exitCode = 0;
+
+  if (options.minScore !== null && options.minScore !== undefined) {
+    if (report.baseline.score.total < options.minScore) {
+      exitCode = 2;
+    }
+  }
+
+  const staticErrors = report.baseline.summary.errors;
+  const staticWarnings = report.baseline.summary.warnings;
+  let dynamicErrors = 0;
+  let dynamicWarnings = 0;
+  for (const finding of report.runtime.findings) {
+    if (finding.severity === 'error') {
+      dynamicErrors += 1;
+    } else if (finding.severity === 'warn') {
+      dynamicWarnings += 1;
+    }
+  }
+
+  // --strict and --fail-on error both gate errors; --fail-on warn implies
+  // strict and additionally gates warnings.
+  const gateErrors = options.strict === true || options.failOn === 'error' || options.failOn === 'warn';
+  const gateWarnings = options.failOn === 'warn';
+
+  if (gateErrors && (staticErrors > 0 || dynamicErrors > 0)) {
+    exitCode = 2;
+  }
+  if (gateWarnings && (staticWarnings > 0 || dynamicWarnings > 0)) {
+    exitCode = 2;
+  }
+
+  return exitCode;
+}
+
+function fixedTraceInputError(err: unknown): string {
+  if (err instanceof TraceInputError) {
+    return err.message; // fixed code map; never contains path or trace content
+  }
+  return 'Failed to read or analyze the trace file.';
+}
+
+async function runTraceCli(args: ParsedCliArgs, io: CliIo, version: string): Promise<number> {
+  if (args.tracePath === null) {
+    io.stderr('riglint error: Missing <trace.jsonl> argument for trace command.\n');
+    return 1;
+  }
+
+  // One full scan across project + global roots; the view filter is applied
+  // afterwards via filterInventory (design §4.3 / §7.2).
+  const includeProject = !args.globalOnly;
+  const includeGlobal = !args.projectOnly;
+  let fullInventory: RigInventory;
+  try {
+    const resolvedRoot = includeProject ? path.resolve(io.cwd, args.targetDir ?? '.') : null;
+    if (resolvedRoot !== null) {
+      if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
+        throw new Error('Target directory not found or is not a directory.');
+      }
+    }
+    fullInventory = scanRig({
+      projectRoot: resolvedRoot,
+      includeProject,
+      includeGlobal,
+      env: io.env,
+    });
+  } catch {
+    io.stderr('riglint error: Target directory not found or is not a directory.\n');
+    return 1;
+  }
+
+  let baselineInventory: RigInventory;
+  try {
+    baselineInventory = filterInventory(fullInventory, {
+      projectOnly: args.projectOnly,
+      globalOnly: args.globalOnly,
+    });
+  } catch {
+    io.stderr('riglint error: Failed to build the baseline inventory.\n');
+    return 1;
+  }
+
+  let resolvedLocale: ReportLocale;
+  try {
+    resolvedLocale = resolveCliLocale(args, baselineInventory, io.env);
+  } catch {
+    resolvedLocale = 'en';
+  }
+
+  const auditOptions = buildAuditOptions(args, version, resolvedLocale);
+  const baseline = auditInventory(baselineInventory, auditOptions);
+
+  const resolvedTracePath = path.resolve(io.cwd, args.tracePath);
+  let traceText: string;
+  try {
+    const fileResult = readTraceFile(resolvedTracePath);
+    traceText = fileResult.text;
+  } catch (err) {
+    io.stderr(`riglint error: ${fixedTraceInputError(err)}\n`);
+    return 1;
+  }
+
+  let report: RigLintTraceReport;
+  try {
+    const rawTraceReport = analyzeRuntimeTrace({
+      traceText,
+      baseline,
+      baselineInventory,
+      fullInventory,
+      locale: resolvedLocale,
+    });
+    const redactOpts = getLocalRedactOptions(baselineInventory);
+    report = redactTraceReport(rawTraceReport, redactOpts);
+  } catch (err) {
+    if (err instanceof TraceInputError) {
+      io.stderr(`riglint error: ${err.message}\n`);
+    } else {
+      io.stderr('riglint error: Failed to analyze the runtime trace.\n');
+    }
+    return 1;
+  }
+
+  // Independent file outputs via the shared safe writer.
+  try {
+    if (args.htmlPath !== null) {
+      const html = renderTraceHtmlReport(report, {
+        lang: resolvedLocale,
+        generatedAt: auditOptions.generatedAt ?? null,
+      });
+      writeFileSafe(path.resolve(io.cwd, args.htmlPath), html);
+    }
+    if (args.jsonOutPath !== null) {
+      writeFileSafe(
+        path.resolve(io.cwd, args.jsonOutPath),
+        `${JSON.stringify(report, null, 2)}\n`,
+      );
+    }
+    if (args.sarifOutPath !== null) {
+      writeFileSafe(
+        path.resolve(io.cwd, args.sarifOutPath),
+        `${formatTraceSarifReport(report)}\n`,
+      );
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    io.stderr(`riglint write error: ${message}\n`);
+    return 1;
+  }
+
+  if (args.json) {
+    io.stdout(`${JSON.stringify(report, null, 2)}\n`);
+  } else if (args.markdown) {
+    io.stdout(
+      `${formatTraceMarkdownReport(report, { lang: resolvedLocale })}\n`,
+    );
+  } else if (args.sarif) {
+    io.stdout(`${formatTraceSarifReport(report)}\n`);
+  } else {
+    const colorDisabled = args.noColor || !io.isTty || Boolean(io.env.NO_COLOR);
+    io.stdout(
+      `${formatTraceTerminalReport(report, {
+        lang: resolvedLocale,
+        color: !colorDisabled,
+      })}\n`,
+    );
+  }
+
+  return evaluateTraceExitCode(report, {
+    strict: args.strict,
+    failOn: args.failOn,
+    minScore: args.minScore,
+  });
+}
+
 export async function runCli(argv: readonly string[], customIo?: Partial<CliIo>): Promise<number> {
   const io: CliIo = {
     stdout: customIo?.stdout ?? ((chunk: string) => { process.stdout.write(chunk); }),
@@ -189,6 +388,10 @@ export async function runCli(argv: readonly string[], customIo?: Partial<CliIo>)
       io.stderr(`riglint mcp error: ${message}\n`);
       return 1;
     }
+  }
+
+  if (args.command === 'trace') {
+    return runTraceCli(args, io, version);
   }
 
   let inventory: RigInventory;

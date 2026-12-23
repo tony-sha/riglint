@@ -107,18 +107,19 @@ describe('MCP compaction & security guards', () => {
     expect(() => validateAuditTargetDir(path.join(fakeHome, '.aws'), fakeHome)).toThrow();
   });
 
-  it('exposes 4 annotated tools, fails closed on export without outputDir, and emits zero stdout', () => {
+  it('exposes 5 annotated tools, fails closed on export without outputDir, and emits zero stdout', () => {
     const proj = makeTempDir('riglint-mcp-proj-');
     fs.writeFileSync(path.join(proj, 'CLAUDE.md'), '# Clean Project\n\nUse `npm test`.\n', 'utf8');
     fs.writeFileSync(path.join(proj, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }), 'utf8');
 
     const runtime = createRiglintMcpRuntime({ outputDir: null, cwd: proj, homeDir: makeTempDir('riglint-home-') });
-    expect(runtime.tools).toHaveLength(4);
+    expect(runtime.tools).toHaveLength(5);
     expect(runtime.tools.map((t) => t.name)).toEqual([
       'riglint_audit',
       'riglint_context_tax',
       'riglint_skill_collisions',
       'riglint_export_report',
+      'riglint_runtime_trace',
     ]);
     for (const tool of runtime.tools) {
       expect(typeof tool.annotations.readOnlyHint).toBe('boolean');
@@ -135,7 +136,7 @@ describe('MCP compaction & security guards', () => {
 
     // Audit call via JSON-RPC handler
     const listResp = handleJsonRpcRequest(runtime, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
-    expect((listResp?.result as { tools: unknown[] }).tools).toHaveLength(4);
+    expect((listResp?.result as { tools: unknown[] }).tools).toHaveLength(5);
 
     const auditResp = handleJsonRpcRequest(runtime, {
       jsonrpc: '2.0',

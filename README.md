@@ -69,6 +69,7 @@ riglint plan [dir]                      # Show full ranked token-saving Diet Pla
 riglint skill-check <skill-dir>         # Audit a single SKILL.md directory
 riglint preset bloated-monorepo         # Run built-in synthetic presets
 riglint mcp [--output-dir <dir>]        # Start dual-framing stdio MCP server
+riglint trace <trace.jsonl> [dir]       # Analyze an agent runtime trace vs the baseline
 ```
 
 Common flags:
@@ -84,6 +85,25 @@ Common flags:
 - `--no-redact` — disable redaction for **local terminal display only** (hard-rejected with exit code `1` on `--html`, `--markdown`, `--sarif`, `--json`, `--json-out`, `--sarif-out`, and `mcp`)
 
 Exit codes: `0` pass · `1` usage/security/runtime error · `2` strict gate failure.
+
+---
+
+## Runtime Trace Analysis (Phase 1)
+
+`riglint trace` audits an explicit agent trace JSONL file against the same static baseline used by `riglint scan`. The static 18 rules are unchanged; the trace adds six dynamic rules `RL-RUN-01` .. `RL-RUN-06` (unknown references, startup token drift, MCP runtime failures, session coverage, unused enabled MCP servers, and session structure). Trace output is always redacted — `--no-redact` is hard-rejected.
+
+```bash
+riglint trace run.jsonl                 # Terminal report (redacted)
+riglint trace run.jsonl --markdown      # Markdown to stdout
+riglint trace run.jsonl --sarif         # 24-rule SARIF 2.1.0 (18 static + 6 runtime)
+riglint trace run.jsonl --html trace.html --json-out trace.json
+riglint trace run.jsonl --strict --fail-on warn --min-score 80
+riglint trace run.jsonl /path/to/project --project-only --lang zh-CN
+```
+
+The trace protocol is a flat, allowlisted JSONL event format (six event kinds, ≤16 fields per line, ≤4 KiB/line, ≤10 MiB / 100,000 lines per file). Malformed lines are counted as `droppedEvents` and never abort the scan; file-level input errors exit `1` with fixed messages that never echo the path or line content. Gates for `trace` use the dedicated `evaluateTraceExitCode`: `--strict`/`--fail-on error` gate static + dynamic `error`s, `--fail-on warn` also gates `warn`s (and implies `--strict`), and `--min-score` applies only to `baseline.score.total`. Baseline mismatch is a diagnostic, not a gate.
+
+See [`skills/riglint/references/runtime-trace-protocol.md`](skills/riglint/references/runtime-trace-protocol.md) for the full event allowlist, budgets, the `baselineFingerprint` algorithm, and a synthetic example.
 
 ---
 
@@ -106,11 +126,12 @@ Exit codes: `0` pass · `1` usage/security/runtime error · `2` strict gate fail
 
 ## MCP Server Configuration
 
-`riglint mcp` speaks both `Content-Length` and NDJSON stdio framing with zero external dependencies and exposes 4 tools:
+`riglint mcp` speaks both `Content-Length` and NDJSON stdio framing with zero external dependencies and exposes 5 read-only/export tools:
 
 - `riglint_audit` (read-only)
 - `riglint_context_tax` (read-only)
 - `riglint_skill_collisions` (read-only)
+- `riglint_runtime_trace` (read-only) — audit an explicit trace JSONL `traceText` against the static baseline; returns redacted, size-compacted JSON with `runtime.totals`
 - `riglint_export_report` (fail-closed `WRITE_DISABLED` unless `--output-dir <dir>` or `RIGLINT_OUTPUT_DIR` is set)
 
 ```json
