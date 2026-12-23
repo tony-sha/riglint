@@ -3,11 +3,20 @@
 import { normalizeLocaleOption, type NormalizedLocaleOption } from '../i18n/index.js';
 import { PRESET_NAMES, type PresetName } from '../presets/index.js';
 
-export type CliCommand = 'scan' | 'plan' | 'skill-check' | 'mcp' | 'preset' | 'help' | 'version';
+export type CliCommand =
+  | 'scan'
+  | 'plan'
+  | 'skill-check'
+  | 'mcp'
+  | 'preset'
+  | 'trace'
+  | 'help'
+  | 'version';
 
 export interface ParsedCliArgs {
   command: CliCommand;
   targetDir: string | null;
+  tracePath: string | null;
   presetName: PresetName | null;
   projectOnly: boolean;
   globalOnly: boolean;
@@ -38,7 +47,7 @@ export class CliArgError extends Error {
   }
 }
 
-const KNOWN_COMMANDS = new Set(['scan', 'audit', 'plan', 'skill-check', 'mcp', 'preset', 'help', 'version']);
+const KNOWN_COMMANDS = new Set(['scan', 'audit', 'plan', 'skill-check', 'mcp', 'preset', 'trace', 'help', 'version']);
 
 function requireValue(argv: readonly string[], index: number, flag: string): string {
   const next = argv[index + 1];
@@ -88,6 +97,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   const result: ParsedCliArgs = {
     command: 'scan',
     targetDir: null,
+    tracePath: null,
     presetName: null,
     projectOnly: false,
     globalOnly: false,
@@ -269,6 +279,20 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     if (positionals.length > 0) {
       throw new CliArgError(`Unexpected argument for mcp command: ${positionals[0]}`);
     }
+  } else if (result.command === 'trace') {
+    if (positionals.length === 0) {
+      throw new CliArgError('Missing <trace.jsonl> argument for trace command.');
+    }
+    if (positionals[0] === '-') {
+      throw new CliArgError(
+        "Trace path must be a JSONL file path; reading the trace from stdin ('-') is not supported.",
+      );
+    }
+    if (positionals.length > 2) {
+      throw new CliArgError(`Unexpected extra argument: ${positionals[2]}`);
+    }
+    result.tracePath = positionals[0];
+    result.targetDir = positionals[1] ?? null;
   } else if (result.command === 'scan' || result.command === 'plan') {
     if (positionals.length > 1) {
       throw new CliArgError(`Unexpected extra argument: ${positionals[1]}`);
@@ -278,6 +302,14 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
 
   if (result.projectOnly && result.globalOnly) {
     throw new CliArgError('Cannot combine --project-only / --no-global with --global-only.');
+  }
+
+  // Trace reports are always redacted; hard-reject --no-redact in every form,
+  // including plain terminal output (unlike static scan terminal display).
+  if (result.command === 'trace' && !result.redact) {
+    throw new CliArgError(
+      '--no-redact is not supported for trace reports; trace output is always redacted.',
+    );
   }
 
   if (result.outputDir !== null && result.command !== 'mcp') {
@@ -318,6 +350,7 @@ export function formatHelpText(version: string): string {
     '  riglint scan [dir] [options]            Same as above (alias: audit)',
     '  riglint plan [dir] [options]            Audit and emphasize the ranked Diet Plan',
     '  riglint skill-check <skill-dir>         Audit a single skill directory',
+    '  riglint trace <trace.jsonl> [dir]       Analyze a runtime trace against the static baseline',
     '  riglint preset <name> [options]         Run a built-in synthetic preset',
     '  riglint mcp [--output-dir <dir>]        Run stdio MCP server (read-only by default)',
     '',
@@ -342,6 +375,11 @@ export function formatHelpText(version: string): string {
     '  --no-color                    Disable ANSI colors in terminal output',
     '  --output-dir <dir>            Allowlist write directory for MCP export tool',
     '  --lang <auto|en|zh-CN>        Report language (auto detects input; zh-TW/zh-HK map to zh-CN)',
+    '  Trace: riglint trace <trace.jsonl> [project-dir]',
+    '    [--project-only|--global-only] [--deterministic] [--lang <en|zh-CN|auto>]',
+    '    [--strict] [--fail-on <error|warn>] [--min-score <0-100>]',
+    '    [--json|--markdown|--sarif] [--html <path>] [--json-out <path>] [--sarif-out <path>] [--no-color]',
+    '    Trace output is always redacted; --no-redact is rejected.',
     '  -v, --version                 Print version and exit',
     '  -h, --help                    Print this help text and exit',
     '',

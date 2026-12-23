@@ -228,10 +228,15 @@ describe('MCP & Pi env isolation', () => {
       env: { RIGLINT_LANG: 'zh-CN', LC_ALL: 'zh_CN.UTF-8', LANG: 'zh_CN.UTF-8' },
     });
 
-    // All 4 tool schemas expose lang enum
+    // All tool schemas expose lang enum; the runtime trace tool uses the
+    // Track-C protocol enum (en|zh-CN|auto) while static tools accept bare zh.
     for (const tool of runtime.tools) {
       const props = tool.inputSchema.properties as Record<string, { enum?: string[] }>;
-      expect(props.lang?.enum).toEqual(['auto', 'en', 'zh-CN', 'zh']);
+      if (tool.name === 'riglint_runtime_trace') {
+        expect(props.lang?.enum).toEqual(['en', 'zh-CN', 'auto']);
+      } else {
+        expect(props.lang?.enum).toEqual(['auto', 'en', 'zh-CN', 'zh']);
+      }
     }
 
     const autoRes = runtime.callTool('riglint_audit', { targetDir: proj, projectOnly: true });

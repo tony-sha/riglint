@@ -37,6 +37,12 @@ Zero-dependency, read-only static auditor for AI coding agent instruction files,
    - Reclaim startup tokens next: oversized instruction files (`RL-TAX-02`), duplicate paragraphs (`RL-TAX-03`), unused enabled MCP servers (`RL-TAX-04`), and verbose skill descriptions (`RL-TAX-05`).
    - Resolve dead references (`RL-REF-01`, `RL-REF-02`) and cross-agent drift (`RL-DRF-01`, `RL-DRF-03`).
 5. **Re-run** to confirm score improvement and zero unintended regressions.
+6. **Audit runtime traces** when you have an explicit agent JSONL trace (e.g. exported session events):
+   ```bash
+   npx @tony-sha/riglint trace run.jsonl
+   npx @tony-sha/riglint trace run.jsonl --sarif --strict --fail-on warn
+   ```
+   The trace is checked against the same static baseline and adds six dynamic `RL-RUN-01`..`RL-RUN-06` rules. Trace output is always redacted; `--no-redact` is rejected. Malformed trace rows count as `droppedEvents` instead of failing the run. See [references/runtime-trace-protocol.md](references/runtime-trace-protocol.md) for the accepted event format.
 
 ## Privacy & Safety Guarantees
 
@@ -52,7 +58,8 @@ Zero-dependency, read-only static auditor for AI coding agent instruction files,
   npx @tony-sha/riglint mcp
   ```
 - Optional fail-closed write directory for exported reports: pass `--output-dir <dir>` (or set `RIGLINT_OUTPUT_DIR`). Without it, disk writes remain disabled.
-- In Pi, the bundled extension exposes riglint commands directly alongside this skill.
+- The fifth read-only MCP tool `riglint_runtime_trace` accepts inline `traceText` + `targetDir` and returns redacted, size-compacted trace JSON (fixed error codes `INVALID_ARGUMENTS`, `TRACE_TOO_LARGE`, `TRACE_LINE_LIMIT`, `TARGET_INVALID`, `SCAN_FAILED`).
+- In Pi, the bundled extension exposes riglint commands directly alongside this skill, including `riglint-trace <trace.jsonl> [project-dir]` (redacted Markdown; `--no-redact` rejected) and the dedicated `riglint_runtime_trace` tool taking `{ tracePath, targetDir? }`.
 
 ## Language Matching Rule
 
@@ -61,4 +68,6 @@ Zero-dependency, read-only static auditor for AI coding agent instruction files,
 
 ## Reference Catalog
 
-For the full list of all 18 rules (`RL-TAX-01` through `RL-DRF-03`), scoring weights and caps, CLI flags, and CI setup recipes, read [references/rules-catalog.md](references/rules-catalog.md).
+For the full list of all 18 static rules (`RL-TAX-01` through `RL-DRF-03`), scoring weights and caps, CLI flags, and CI setup recipes, read [references/rules-catalog.md](references/rules-catalog.md).
+
+For the six dynamic `RL-RUN-01`..`RL-RUN-06` rules, the trace JSONL event allowlist and budgets, the `baselineFingerprint` algorithm, and a synthetic trace example, read [references/runtime-trace-protocol.md](references/runtime-trace-protocol.md).
