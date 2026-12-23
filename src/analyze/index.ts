@@ -15,6 +15,13 @@ export { analyzeReferences } from './references.js';
 export { analyzeSkillsAndDrift } from './skills-drift.js';
 export { computeScore } from './score.js';
 export { buildDietPlan } from './plan.js';
+export {
+  applyMcpMeasurements,
+  mergeMcpMeasurementRecords,
+  toMeasurementFailureCode,
+  validateMcpMeasurementFile,
+  validateMcpMeasurementRecords,
+} from './measurements.js';
 
 const MAX_MESSAGE_LEN = 320;
 const MAX_EVIDENCE_LEN = 240;
@@ -79,17 +86,27 @@ export function auditInventory(inventory: RigInventory, options?: AuditOptions):
   const referenceFindings = analyzeReferences(inventory, locale);
   const driftResult = analyzeSkillsAndDrift(inventory, locale);
 
+  const otherFindings = [
+    ...collisionResult.findings,
+    ...contradictionFindings,
+    ...referenceFindings,
+    ...driftResult.findings,
+  ];
   const findings = sortFindings(
-    [
-      ...taxResult.findings,
-      ...collisionResult.findings,
-      ...contradictionFindings,
-      ...referenceFindings,
-      ...driftResult.findings,
-    ].map(normalizeFinding),
+    [...taxResult.findings, ...otherFindings].map(normalizeFinding),
   );
 
   const score = computeScore(findings);
+  if (options?.mcpMeasurements !== undefined) {
+    const { mcpMeasurements: _ignored, ...staticOptions } = options;
+    const staticTaxResult = analyzeTax(inventory, staticOptions, locale);
+    const staticFindings = sortFindings(
+      [...staticTaxResult.findings, ...otherFindings].map(normalizeFinding),
+    );
+    const staticScore = computeScore(staticFindings);
+    score.staticTotal = staticScore.total;
+    score.staticGrade = staticScore.grade;
+  }
   const dietPlan = buildDietPlan(findings);
 
   const uniqueSkills = new Set(

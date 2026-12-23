@@ -2,7 +2,7 @@
 
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { auditInventory } from '../analyze/index.js';
+import { auditInventory, validateMcpMeasurementRecords } from '../analyze/index.js';
 import { scanRig } from '../discover/index.js';
 import { formatMarkdownReport, formatSarifReport } from '../format/index.js';
 import {
@@ -14,7 +14,16 @@ import { renderHtmlReport } from '../render/index.js';
 import { analyzeRuntimeTrace } from '../trace/analyze.js';
 import { filterInventory } from '../trace/fingerprint.js';
 import { redactTraceReport } from '../trace/redact.js';
-import type { RedactOptions, RigInventory, RigLintReport } from '../types/index.js';
+import {
+  MAX_MCP_MEASUREMENT_RECORDS,
+  MAX_MCP_MEASUREMENT_SCHEMA_TOKENS,
+  MAX_MCP_MEASUREMENT_TOOL_COUNT,
+  MeasurementInputError,
+  type McpMeasurementRecord,
+  type RedactOptions,
+  type RigInventory,
+  type RigLintReport,
+} from '../types/index.js';
 import type { RigLintTraceReport } from '../types/runtime.js';
 import { redactReport } from '../utils/index.js';
 import { WriteSandbox, WriteSandboxError } from './sandbox.js';
@@ -62,6 +71,46 @@ export interface RiglintMcpRuntime {
   callTool(name: string, args?: Record<string, unknown>): McpToolResult;
 }
 
+const MCP_MEASUREMENT_RECORD_SCHEMA: Record<string, unknown> = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'serverRef',
+    'configHash',
+    'transport',
+    'ok',
+    'toolCount',
+    'schemaTokenEstimate',
+    'tokenEstimatorVersion',
+  ],
+  properties: {
+    serverRef: { type: 'string', pattern: '^[0-9a-f]{12}$' },
+    configHash: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+    transport: { type: 'string', enum: ['stdio', 'http', 'sse', 'unknown'] },
+    ok: { type: 'boolean' },
+    toolCount: { type: 'integer', minimum: 0, maximum: MAX_MCP_MEASUREMENT_TOOL_COUNT },
+    schemaTokenEstimate: {
+      type: 'integer',
+      minimum: 0,
+      maximum: MAX_MCP_MEASUREMENT_SCHEMA_TOKENS,
+    },
+    tokenEstimatorVersion: { type: 'string', minLength: 1, maxLength: 32, pattern: '^[A-Za-z0-9._-]+$' },
+    probedAt: { type: 'string', minLength: 1, maxLength: 64 },
+    failureCode: {
+      type: 'string',
+      enum: ['timeout', 'spawn_error', 'protocol_error', 'tool_error', 'unsupported_transport', 'unknown'],
+    },
+  },
+});
+
+const MCP_MEASUREMENTS_INPUT_SCHEMA: Record<string, unknown> = Object.freeze({
+  type: 'array',
+  maxItems: MAX_MCP_MEASUREMENT_RECORDS,
+  description:
+    'Optional MCP probe measurement records (opaque serverRef/configHash schemaVersion 1.0) to backfill Context Tax and scoring.',
+  items: MCP_MEASUREMENT_RECORD_SCHEMA,
+});
+
 export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = Object.freeze([
   {
     name: 'riglint_audit',
@@ -79,6 +128,7 @@ export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = Object.fre
           enum: ['auto', 'en', 'zh-CN', 'zh'],
           description: 'Report language (auto detects input content; zh-TW/zh-HK map to Simplified zh-CN).',
         },
+        measurements: MCP_MEASUREMENTS_INPUT_SCHEMA,
       },
       additionalProperties: false,
     },
@@ -105,6 +155,7 @@ export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = Object.fre
           enum: ['auto', 'en', 'zh-CN', 'zh'],
           description: 'Report language (auto detects input content; zh-TW/zh-HK map to Simplified zh-CN).',
         },
+        measurements: MCP_MEASUREMENTS_INPUT_SCHEMA,
       },
       additionalProperties: false,
     },
@@ -279,6 +330,17 @@ export function compactToolPayload(
   }
 
   const work: Record<string, unknown> = { ...payload };
+  const taxObj = asRecord(work.contextTax);
+  let mcpMeasurementClone: Record<string, unknown> | null = null;
+  let measurementServers: unknown[] | null = null;
+  if (taxObj !== null) {
+    const measurementObj = asRecord(taxObj.mcpMeasurement);
+    if (measurementObj !== null && Array.isArray(measurementObj.servers)) {
+      measurementServers = cloneCompactArray(measurementObj.servers as unknown[]);
+      mcpMeasurementClone = { ...measurementObj, servers: measurementServers };
+      work.contextTax = { ...taxObj, mcpMeasurement: mcpMeasurementClone };
+    }
+  }
   const arrayKeys: Array<{ key: string; totalKey: string }> = [
     { key: 'findings', totalKey: 'totalFindings' },
     { key: 'collisions', totalKey: 'totalCollisions' },
@@ -313,12 +375,21 @@ export function compactToolPayload(
         largestKey = key;
       }
     }
+    if (measurementServers !== null && measurementServers.length > largestLen) {
+      largestLen = measurementServers.length;
+      largestKey = '__mcpMeasurementServers';
+    }
     if (!largestKey || largestLen === 0) {
       break;
     }
-    const arr = work[largestKey] as unknown[];
     const nextLen = largestLen > 1 ? Math.floor(largestLen / 2) : 0;
-    work[largestKey] = arr.slice(0, nextLen);
+    if (largestKey === '__mcpMeasurementServers') {
+      measurementServers = measurementServers!.slice(0, nextLen);
+      mcpMeasurementClone!.servers = measurementServers;
+    } else {
+      const arr = work[largestKey] as unknown[];
+      work[largestKey] = arr.slice(0, nextLen);
+    }
   }
 
   // Final guaranteed-valid JSON fallback if metadata alone was oversized
@@ -331,8 +402,82 @@ export function compactToolPayload(
   if (work.totalDriftRows !== undefined) fallback.totalDriftRows = work.totalDriftRows;
   if (work.score !== undefined) fallback.score = work.score;
   if (work.summary !== undefined) fallback.summary = work.summary;
-  if (work.contextTax !== undefined) fallback.contextTax = work.contextTax;
-  return JSON.stringify(fallback);
+  if (work.contextTax !== undefined) fallback.contextTax = compactContextTaxFallback(work.contextTax);
+  const fullFallback = JSON.stringify(fallback);
+  if (Buffer.byteLength(fullFallback, 'utf8') <= maxBytes) {
+    return fullFallback;
+  }
+
+  // Measurement-aware minimal fallback: preserve static/effective score markers,
+  // effective Context Tax values, coverage/counts and static baseline even when
+  // the caller's byte budget is tiny (e.g. 300 B).
+  const tiny = buildTinyMeasurementFallback(work, maxBytes);
+  if (tiny !== null) return tiny;
+  return fullFallback;
+}
+
+function compactContextTaxFallback(value: unknown): unknown {
+  const tax = asRecord(value);
+  if (tax === null) return value;
+  const measurement = asRecord(tax.mcpMeasurement);
+  if (measurement === null) return value;
+  const trimmed: Record<string, unknown> = {};
+  for (const key of Object.keys(measurement)) {
+    if (key === 'servers') continue;
+    trimmed[key] = measurement[key];
+  }
+  trimmed.servers = [];
+  return { ...tax, mcpMeasurement: trimmed };
+}
+
+function buildTinyMeasurementFallback(
+  work: Record<string, unknown>,
+  maxBytes: number,
+): string | null {
+  const score = asRecord(work.score);
+  const tax = asRecord(work.contextTax);
+  const measurement = tax === null ? null : asRecord(tax.mcpMeasurement);
+  if (score === null || tax === null || measurement === null) return null;
+
+  const pick = (record: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const key of keys) {
+      if (record[key] !== undefined) out[key] = record[key];
+    }
+    return out;
+  };
+  const measurementPriority = [
+    'coverage',
+    'enabledServers',
+    'measuredServers',
+    'staticMcpTokens',
+    'staticTotalStartupTokens',
+    'estimatedServers',
+    'probeFailedServers',
+    'unsupportedTransportServers',
+  ];
+  // Progressive trimming keeps every required marker while adapting to the
+  // caller's budget and larger numeric values.
+  const scoreVariants = [
+    pick(score, ['total', 'grade', 'staticTotal', 'staticGrade']),
+    pick(score, ['staticTotal', 'staticGrade']),
+  ];
+  for (const scorePart of scoreVariants) {
+    for (let count = measurementPriority.length; count >= 2; count--) {
+      const candidate: Record<string, unknown> = {
+        truncated: true,
+        score: scorePart,
+        contextTax: {
+          effectiveMcpTokens: tax.effectiveMcpTokens,
+          effectiveTotalStartupTokens: tax.effectiveTotalStartupTokens,
+          mcpMeasurement: pick(measurement, measurementPriority.slice(0, count)),
+        },
+      };
+      const serialized = JSON.stringify(candidate);
+      if (Buffer.byteLength(serialized, 'utf8') <= maxBytes) return serialized;
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -582,6 +727,10 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
     inventory: RigInventory;
     report: RigLintReport;
   } {
+    let mcpMeasurements: McpMeasurementRecord[] | undefined;
+    if (args.measurements !== undefined) {
+      mcpMeasurements = validateMcpMeasurementRecords(args.measurements);
+    }
     const projectOnly = args.projectOnly === true;
     const globalOnly = args.globalOnly === true;
     if (projectOnly && globalOnly) {
@@ -620,6 +769,7 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
       generatedAt: args.deterministic === true ? null : new Date().toISOString(),
       toolVersion,
       mcpTokensPerServer,
+      ...(mcpMeasurements !== undefined ? { mcpMeasurements } : {}),
     });
     const report = redactReport(rawReport, getRedactOpts(inventory));
     return { inventory, report };
@@ -787,6 +937,9 @@ export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): Rig
             return errorResult(`Unknown tool: ${name}`);
         }
       } catch (err) {
+        if (err instanceof MeasurementInputError) {
+          return errorResult(`${err.code}: ${err.message}`);
+        }
         if (err instanceof TraceToolError) {
           return errorResult(`${err.code}: ${err.message}`);
         }

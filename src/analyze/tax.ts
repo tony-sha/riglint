@@ -2,6 +2,7 @@ import { getRuleI18n, getSeverityLabel, resolveAuditLocale } from '../i18n/index
 import { RULE_METADATA } from '../types/index.js';
 import type { AuditOptions, ContextTaxBreakdown, Finding, InstructionFile, ReportLocale, RigInventory } from '../types/index.js';
 import { estimateTokens, redactText, scanMarkdown, shortHash } from '../utils/index.js';
+import { applyMcpMeasurements } from './measurements.js';
 
 export const DEFAULT_MCP_TOKENS_PER_SERVER = 1800;
 export const DEFAULT_MAX_STARTUP_TOKENS_WARN = 8000;
@@ -87,7 +88,7 @@ export function computeContextTax(inventory: RigInventory, options?: AuditOption
   const estCostPer1000TurnsUncachedUsd = Math.round((totalEstimatedStartupTokens * 3) / 10) / 100;
   const estCostPer1000TurnsCachedUsd = Math.round((totalEstimatedStartupTokens * 3) / 100) / 100;
 
-  return {
+  const breakdown: ContextTaxBreakdown = {
     globalInstructionsTokens,
     projectInstructionsTokens,
     skillMetadataTokens,
@@ -104,6 +105,22 @@ export function computeContextTax(inventory: RigInventory, options?: AuditOption
     estCostPer1000TurnsCachedUsd,
     mcpTokensPerServerAssumption,
   };
+
+  if (options?.mcpMeasurements !== undefined) {
+    const mcpMeasurement = applyMcpMeasurements({
+      servers: inventory.mcpServers,
+      records: options.mcpMeasurements,
+      assumption: mcpTokensPerServerAssumption,
+      measuredStartupTokens,
+      staticMcpTokens: estimatedMcpTokens,
+      staticTotalStartupTokens: totalEstimatedStartupTokens,
+    });
+    breakdown.effectiveMcpTokens = mcpMeasurement.effectiveMcpTokens;
+    breakdown.effectiveTotalStartupTokens = mcpMeasurement.effectiveTotalStartupTokens;
+    breakdown.mcpMeasurement = mcpMeasurement;
+  }
+
+  return breakdown;
 }
 
 interface ParagraphOccurrence {
@@ -133,10 +150,13 @@ export function analyzeTax(
       : DEFAULT_MAX_STARTUP_TOKENS_ERROR;
 
   // RL-TAX-01: total estimated cold-start context tax
-  if (contextTax.totalEstimatedStartupTokens > warnBudget) {
+  const mcpMeasurement = contextTax.mcpMeasurement;
+  const effectiveTotalStartupTokens = contextTax.effectiveTotalStartupTokens ?? contextTax.totalEstimatedStartupTokens;
+  const effectiveMcpTokens = contextTax.effectiveMcpTokens ?? contextTax.estimatedMcpTokens;
+  if (effectiveTotalStartupTokens > warnBudget) {
     const meta = RULE_METADATA['RL-TAX-01'];
     const i18n = getRuleI18n('RL-TAX-01', locale);
-    const severity = contextTax.totalEstimatedStartupTokens > errorBudget ? 'error' : 'warn';
+    const severity = effectiveTotalStartupTokens > errorBudget ? 'error' : 'warn';
     const threshold = severity === 'error' ? errorBudget : warnBudget;
     const locations = inventory.instructions
       .filter((f) => f.tier === 'always-loaded')
@@ -156,27 +176,57 @@ export function analyzeTax(
       locations.push({ path: '(startup-context)' });
     }
 
-    findings.push({
-      id: shortHash(`RL-TAX-01:${severity}:${contextTax.totalEstimatedStartupTokens}`),
-      ruleId: 'RL-TAX-01',
-      pillar: meta.pillar,
-      severity,
-      title: i18n.title,
-      message: clip(
-        isZh
-          ? `估算启动上下文为 ${contextTax.totalEstimatedStartupTokens} tokens（实测 ${contextTax.measuredStartupTokens} + MCP 估算 ${contextTax.estimatedMcpTokens}），超出 ${threshold}-token ${getSeverityLabel(severity, locale)}阈值（占 128k 的 ${contextTax.pctOf128k}%，占 200k 的 ${contextTax.pctOf200k}%）。`
-          : `Estimated startup context is ${contextTax.totalEstimatedStartupTokens} tokens (measured ${contextTax.measuredStartupTokens} + estimated MCP ${contextTax.estimatedMcpTokens}), exceeding the ${threshold}-token ${severity} threshold (${contextTax.pctOf128k}% of 128k, ${contextTax.pctOf200k}% of 200k).`,
-        MAX_MESSAGE_LEN,
-      ),
-      locations,
-      evidence: clip(
-        `measured=${contextTax.measuredStartupTokens}, estimatedMcp=${contextTax.estimatedMcpTokens} (${contextTax.enabledMcpCount} enabled @ ${contextTax.mcpTokensPerServerAssumption}/server)`,
-        MAX_EVIDENCE_LEN,
-      ),
-      suggestion: i18n.remediationSummary,
-      estimatedStartupTokensSaved: Math.max(0, contextTax.totalEstimatedStartupTokens - warnBudget),
-      estimatedOnDemandTokensSaved: 0,
-    });
+    if (mcpMeasurement) {
+      const effectivePct128 = round1((effectiveTotalStartupTokens / 128000) * 100);
+      const effectivePct200 = round1((effectiveTotalStartupTokens / 200000) * 100);
+      findings.push({
+        id: shortHash(
+          `RL-TAX-01:${severity}:${effectiveTotalStartupTokens}:${mcpMeasurement.measuredServers}/${mcpMeasurement.enabledServers}`,
+        ),
+        ruleId: 'RL-TAX-01',
+        pillar: meta.pillar,
+        severity,
+        title: i18n.title,
+        message: clip(
+          isZh
+            ? `生效启动上下文为 ${effectiveTotalStartupTokens} tokens（实测 ${contextTax.measuredStartupTokens} + 生效 MCP ${effectiveMcpTokens}），超出 ${threshold}-token ${getSeverityLabel(severity, locale)}阈值（占 128k 的 ${effectivePct128}%，占 200k 的 ${effectivePct200}%）。`
+            : `Effective startup context is ${effectiveTotalStartupTokens} tokens (measured ${contextTax.measuredStartupTokens} + effective MCP ${effectiveMcpTokens}), exceeding the ${threshold}-token ${severity} threshold (${effectivePct128}% of 128k, ${effectivePct200}% of 200k).`,
+          MAX_MESSAGE_LEN,
+        ),
+        locations,
+        evidence: clip(
+          isZh
+            ? `effectiveTotal=${effectiveTotalStartupTokens}，effectiveMcp=${effectiveMcpTokens}（${mcpMeasurement.measuredServers}/${mcpMeasurement.enabledServers} 已实测，${mcpMeasurement.estimatedServers} 估算 @${contextTax.mcpTokensPerServerAssumption}），staticMcp=${mcpMeasurement.staticMcpTokens}，delta=${mcpMeasurement.deltaMcpTokens}，measuredStartup=${contextTax.measuredStartupTokens}`
+            : `effectiveTotal=${effectiveTotalStartupTokens}, effectiveMcp=${effectiveMcpTokens} (${mcpMeasurement.measuredServers}/${mcpMeasurement.enabledServers} measured, ${mcpMeasurement.estimatedServers} est @${contextTax.mcpTokensPerServerAssumption}), staticMcp=${mcpMeasurement.staticMcpTokens}, delta=${mcpMeasurement.deltaMcpTokens}, measuredStartup=${contextTax.measuredStartupTokens}`,
+          MAX_EVIDENCE_LEN,
+        ),
+        suggestion: i18n.remediationSummary,
+        estimatedStartupTokensSaved: Math.max(0, effectiveTotalStartupTokens - warnBudget),
+        estimatedOnDemandTokensSaved: 0,
+      });
+    } else {
+      findings.push({
+        id: shortHash(`RL-TAX-01:${severity}:${contextTax.totalEstimatedStartupTokens}`),
+        ruleId: 'RL-TAX-01',
+        pillar: meta.pillar,
+        severity,
+        title: i18n.title,
+        message: clip(
+          isZh
+            ? `估算启动上下文为 ${contextTax.totalEstimatedStartupTokens} tokens（实测 ${contextTax.measuredStartupTokens} + MCP 估算 ${contextTax.estimatedMcpTokens}），超出 ${threshold}-token ${getSeverityLabel(severity, locale)}阈值（占 128k 的 ${contextTax.pctOf128k}%，占 200k 的 ${contextTax.pctOf200k}%）。`
+            : `Estimated startup context is ${contextTax.totalEstimatedStartupTokens} tokens (measured ${contextTax.measuredStartupTokens} + estimated MCP ${contextTax.estimatedMcpTokens}), exceeding the ${threshold}-token ${severity} threshold (${contextTax.pctOf128k}% of 128k, ${contextTax.pctOf200k}% of 200k).`,
+          MAX_MESSAGE_LEN,
+        ),
+        locations,
+        evidence: clip(
+          `measured=${contextTax.measuredStartupTokens}, estimatedMcp=${contextTax.estimatedMcpTokens} (${contextTax.enabledMcpCount} enabled @ ${contextTax.mcpTokensPerServerAssumption}/server)`,
+          MAX_EVIDENCE_LEN,
+        ),
+        suggestion: i18n.remediationSummary,
+        estimatedStartupTokensSaved: Math.max(0, contextTax.totalEstimatedStartupTokens - warnBudget),
+        estimatedOnDemandTokensSaved: 0,
+      });
+    }
   }
 
   // RL-TAX-02: oversized always-loaded instruction file
@@ -296,27 +346,51 @@ export function analyzeTax(
     const locations = enabledPaths.length > 0 ? enabledPaths.map((p) => ({ path: p })) : [{ path: '(mcp-config)' }];
     const saved = Math.max(0, (contextTax.enabledMcpCount - 6) * contextTax.mcpTokensPerServerAssumption);
 
-    findings.push({
-      id: shortHash(`RL-TAX-04:${severity}:${contextTax.enabledMcpCount}`),
-      ruleId: 'RL-TAX-04',
-      pillar: meta.pillar,
-      severity,
-      title: i18n.title,
-      message: clip(
-        isZh
-          ? `已启用 ${contextTax.enabledMcpCount} 个 MCP 服务，估算增加约 ${contextTax.estimatedMcpTokens} 启动 tokens（按 ${contextTax.mcpTokensPerServerAssumption}/服务）。支持延迟/按需加载工具的客户端冷启动开销更低。`
-          : `${contextTax.enabledMcpCount} enabled MCP servers add ~${contextTax.estimatedMcpTokens} estimated startup tokens (@${contextTax.mcpTokensPerServerAssumption}/server). Clients using lazy/deferred MCP tool loading incur lower cold-start tax.`,
-        MAX_MESSAGE_LEN,
-      ),
-      locations,
-      evidence: clip(
-        `enabled=${contextTax.enabledMcpCount}, disabled=${contextTax.disabledMcpCount}, estTokens=${contextTax.estimatedMcpTokens}`,
-        MAX_EVIDENCE_LEN,
-      ),
-      suggestion: i18n.remediationSummary,
-      estimatedStartupTokensSaved: saved,
-      estimatedOnDemandTokensSaved: 0,
-    });
+    if (mcpMeasurement) {
+      findings.push({
+        id: shortHash(`RL-TAX-04:${severity}:${contextTax.enabledMcpCount}`),
+        ruleId: 'RL-TAX-04',
+        pillar: meta.pillar,
+        severity,
+        title: i18n.title,
+        message: clip(
+          isZh
+            ? `已启用 ${contextTax.enabledMcpCount} 个 MCP 服务，带来约 ${effectiveMcpTokens} 生效 tokens（${mcpMeasurement.measuredServers}/${mcpMeasurement.enabledServers} 已实测，${mcpMeasurement.estimatedServers} 估算 @${contextTax.mcpTokensPerServerAssumption}；仍按启用数量判定）。支持延迟/按需加载工具的客户端冷启动开销更低。`
+            : `${contextTax.enabledMcpCount} enabled MCP servers add ~${effectiveMcpTokens} effective tokens (${mcpMeasurement.measuredServers}/${mcpMeasurement.enabledServers} measured, ${mcpMeasurement.estimatedServers} estimated @${contextTax.mcpTokensPerServerAssumption}; still judged by count). Clients using lazy/deferred MCP tool loading incur lower cold-start tax.`,
+          MAX_MESSAGE_LEN,
+        ),
+        locations,
+        evidence: clip(
+          `enabled=${contextTax.enabledMcpCount}, disabled=${contextTax.disabledMcpCount}, effectiveMcp=${effectiveMcpTokens}, staticMcp=${mcpMeasurement.staticMcpTokens}, measured=${mcpMeasurement.measuredServers}/${mcpMeasurement.enabledServers}`,
+          MAX_EVIDENCE_LEN,
+        ),
+        suggestion: i18n.remediationSummary,
+        estimatedStartupTokensSaved: saved,
+        estimatedOnDemandTokensSaved: 0,
+      });
+    } else {
+      findings.push({
+        id: shortHash(`RL-TAX-04:${severity}:${contextTax.enabledMcpCount}`),
+        ruleId: 'RL-TAX-04',
+        pillar: meta.pillar,
+        severity,
+        title: i18n.title,
+        message: clip(
+          isZh
+            ? `已启用 ${contextTax.enabledMcpCount} 个 MCP 服务，估算增加约 ${contextTax.estimatedMcpTokens} 启动 tokens（按 ${contextTax.mcpTokensPerServerAssumption}/服务）。支持延迟/按需加载工具的客户端冷启动开销更低。`
+            : `${contextTax.enabledMcpCount} enabled MCP servers add ~${contextTax.estimatedMcpTokens} estimated startup tokens (@${contextTax.mcpTokensPerServerAssumption}/server). Clients using lazy/deferred MCP tool loading incur lower cold-start tax.`,
+          MAX_MESSAGE_LEN,
+        ),
+        locations,
+        evidence: clip(
+          `enabled=${contextTax.enabledMcpCount}, disabled=${contextTax.disabledMcpCount}, estTokens=${contextTax.estimatedMcpTokens}`,
+          MAX_EVIDENCE_LEN,
+        ),
+        suggestion: i18n.remediationSummary,
+        estimatedStartupTokensSaved: saved,
+        estimatedOnDemandTokensSaved: 0,
+      });
+    }
   }
 
   // RL-TAX-05: oversized skill description (>350 chars or >120 tokens, CJK-fair)

@@ -520,10 +520,27 @@ function initPlayground(): void {
     metricGrade.textContent = report.score.grade;
     metricGrade.dataset.grade = report.score.grade;
     metricIssues.textContent = `${report.summary.errors} errors · ${report.summary.warnings} warnings · ${report.summary.infos} info`;
-    metricStartup.textContent = `${formatInt(report.contextTax.totalEstimatedStartupTokens)} tok`;
-    metricSplit.textContent = `${formatInt(report.contextTax.measuredStartupTokens)} measured + ${formatInt(report.contextTax.estimatedMcpTokens)} est. MCP`;
+    const measurement = report.contextTax.mcpMeasurement;
+    const effectiveTotal =
+      measurement !== undefined && report.contextTax.effectiveTotalStartupTokens !== undefined
+        ? report.contextTax.effectiveTotalStartupTokens
+        : report.contextTax.totalEstimatedStartupTokens;
+    const effectiveMcp =
+      measurement !== undefined && report.contextTax.effectiveMcpTokens !== undefined
+        ? report.contextTax.effectiveMcpTokens
+        : report.contextTax.estimatedMcpTokens;
+    metricStartup.textContent = `${formatInt(effectiveTotal)} tok`;
+    if (measurement !== undefined) {
+      metricSplit.textContent = `${formatInt(report.contextTax.measuredStartupTokens)} measured + ${formatInt(effectiveMcp)} MCP (${formatInt(measurement.measuredMcpTokens)} measured + ${formatInt(measurement.estimatedUnmeasuredMcpTokens)} est.)`;
+    } else {
+      metricSplit.textContent = `${formatInt(report.contextTax.measuredStartupTokens)} measured + ${formatInt(report.contextTax.estimatedMcpTokens)} est. MCP`;
+    }
     metricReclaim.textContent = `${formatInt(reclaimable)} tok`;
-    metricPct.textContent = `${report.contextTax.pctOf200k}% of 200k · ${report.contextTax.pctOf128k}% of 128k`;
+    if (measurement !== undefined) {
+      metricPct.textContent = `${measurement.effectivePctOf200k}% of 200k · ${measurement.effectivePctOf128k}% of 128k · coverage ${measurement.coverage} (${measurement.measuredServers}/${measurement.enabledServers} measured) · static ${formatInt(measurement.staticTotalStartupTokens)} tok`;
+    } else {
+      metricPct.textContent = `${report.contextTax.pctOf200k}% of 200k · ${report.contextTax.pctOf128k}% of 128k`;
+    }
     metricCollisions.textContent = `${report.collisions.length} pair${report.collisions.length === 1 ? '' : 's'}`;
     metricSkills.textContent = `${report.summary.uniqueSkills} unique / ${report.summary.skills} total skills`;
 

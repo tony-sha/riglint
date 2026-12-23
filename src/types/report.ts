@@ -1,6 +1,7 @@
 import type { RigInventory } from './inventory.js';
 import type { CollisionPair, DriftMatrixRow, Finding, PillarId, RuleId, Severity } from './findings.js';
 import type { ReportLocale } from './options.js';
+import type { McpMeasurementSummary } from './measurements.js';
 
 export interface ContextTaxBreakdown {
   globalInstructionsTokens: number;
@@ -18,6 +19,9 @@ export interface ContextTaxBreakdown {
   estCostPer1000TurnsUncachedUsd: number; // at $3/MTok reference rate
   estCostPer1000TurnsCachedUsd: number;   // at $0.30/MTok reference rate
   mcpTokensPerServerAssumption: number;   // default 1800
+  effectiveMcpTokens?: number;
+  effectiveTotalStartupTokens?: number;
+  mcpMeasurement?: McpMeasurementSummary;
 }
 
 export interface ScoreBreakdown {
@@ -31,6 +35,8 @@ export interface ScoreBreakdown {
       deductions: number;
     }
   >;
+  staticTotal?: number;
+  staticGrade?: 'A' | 'B' | 'C' | 'D' | 'F';
 }
 
 export interface DietPlanItem {

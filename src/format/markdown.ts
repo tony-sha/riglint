@@ -1,6 +1,6 @@
 // GitHub PR comment / Step Summary Markdown formatter (browser-safe ES2022)
 
-import { getMarkdownLabels, getSeverityLabel, resolveReportLocale } from '../i18n/index.js';
+import { getMarkdownLabels, getMcpCoverageLabel, getSeverityLabel, resolveReportLocale } from '../i18n/index.js';
 import type {
   Finding,
   FormatOptions,
@@ -63,6 +63,11 @@ function formatUsd(value: number): string {
   return `$${safe.toFixed(2)}`;
 }
 
+function formatSignedInt(value: number): string {
+  const safe = Number.isFinite(value) ? Math.round(value) : 0;
+  return safe > 0 ? `+${formatInt(safe)}` : formatInt(safe);
+}
+
 function sortFindings(findings: Finding[]): Finding[] {
   return [...findings].sort((a, b) => {
     const sevDiff = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
@@ -93,6 +98,25 @@ export function formatMarkdownReport(
     0,
   );
   const tax = safeReport.contextTax;
+  const measurement = tax.mcpMeasurement;
+  const effectiveTotalStartupTokens =
+    measurement !== undefined && tax.effectiveTotalStartupTokens !== undefined
+      ? tax.effectiveTotalStartupTokens
+      : tax.totalEstimatedStartupTokens;
+  const effectiveMcpTokens =
+    measurement !== undefined && tax.effectiveMcpTokens !== undefined
+      ? tax.effectiveMcpTokens
+      : tax.estimatedMcpTokens;
+  const displayPct128 = measurement !== undefined ? measurement.effectivePctOf128k : tax.pctOf128k;
+  const displayPct200 = measurement !== undefined ? measurement.effectivePctOf200k : tax.pctOf200k;
+  const displayCostUncached =
+    measurement !== undefined
+      ? measurement.effectiveCostPer1000TurnsUncachedUsd
+      : tax.estCostPer1000TurnsUncachedUsd;
+  const displayCostCached =
+    measurement !== undefined
+      ? measurement.effectiveCostPer1000TurnsCachedUsd
+      : tax.estCostPer1000TurnsCachedUsd;
   const lines: string[] = [];
 
   lines.push(labels.heading);
@@ -122,15 +146,15 @@ export function formatMarkdownReport(
   );
   lines.push(
     labels.kpiTaxRow(
-      formatInt(tax.totalEstimatedStartupTokens),
-      tax.pctOf128k.toFixed(1),
-      tax.pctOf200k.toFixed(1),
+      formatInt(effectiveTotalStartupTokens),
+      displayPct128.toFixed(1),
+      displayPct200.toFixed(1),
     ),
   );
   lines.push(
     labels.kpiCostRow(
-      formatUsd(tax.estCostPer1000TurnsUncachedUsd),
-      formatUsd(tax.estCostPer1000TurnsCachedUsd),
+      formatUsd(displayCostUncached),
+      formatUsd(displayCostCached),
     ),
   );
   lines.push(
@@ -153,6 +177,33 @@ export function formatMarkdownReport(
   lines.push(labels.taxSkillRow(formatInt(tax.skillMetadataTokens)));
   lines.push(labels.taxMcpRow(tax.enabledMcpCount, tax.disabledMcpCount, formatInt(tax.estimatedMcpTokens)));
   lines.push(labels.taxTotalRow(formatInt(tax.totalEstimatedStartupTokens)));
+  if (measurement !== undefined) {
+    lines.push(
+      labels.taxEffectiveMcpRow(
+        measurement.measuredServers,
+        measurement.enabledServers,
+        measurement.estimatedServers,
+        formatInt(effectiveMcpTokens),
+      ),
+    );
+    lines.push(
+      labels.taxCoverageRow(
+        getMcpCoverageLabel(measurement.coverage, locale),
+        measurement.measuredServers,
+        measurement.enabledServers,
+        measurement.probeFailedServers,
+        measurement.unsupportedTransportServers,
+      ),
+    );
+    lines.push(
+      labels.taxStaticBaselineRow(
+        formatInt(measurement.staticMcpTokens),
+        formatInt(measurement.staticTotalStartupTokens),
+        formatSignedInt(measurement.deltaMcpTokens),
+        formatSignedInt(measurement.deltaTotalStartupTokens),
+      ),
+    );
+  }
   lines.push('');
 
   // Trigger Collisions

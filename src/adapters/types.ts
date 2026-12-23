@@ -88,6 +88,7 @@ export interface McpProbeOptions {
   traceOutPath?: string;
   toolVersion?: string;
   env?: Record<string, string | undefined>;
+  nowMs?: () => number;
 }
 
 export interface McpProbeResult {
@@ -99,6 +100,9 @@ export interface McpProbeResult {
   toolsListMs: number;
   toolCount: number;
   schemaTokenEstimate: number;
+  configHash: string;
+  tokenEstimatorVersion: string;
+  probedAt: string;
   failureCode?: 'timeout' | 'spawn_error' | 'protocol_error';
 }
 
