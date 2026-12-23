@@ -155,6 +155,31 @@ export function formatSarifReport(
     runProperties.uniqueSkillsLowerBound = true;
     runProperties.uniqueSkillsIncomplete = true;
   }
+  if (safeReport.score.staticTotal !== undefined) {
+    runProperties.staticScore = safeReport.score.staticTotal;
+  }
+  if (safeReport.score.staticGrade !== undefined) {
+    runProperties.staticGrade = safeReport.score.staticGrade;
+  }
+  const measurement = safeReport.contextTax.mcpMeasurement;
+  if (measurement !== undefined) {
+    runProperties.contextTax = {
+      effectiveTotalStartupTokens: measurement.effectiveTotalStartupTokens,
+      staticTotalStartupTokens: measurement.staticTotalStartupTokens,
+      effectiveMcpTokens: measurement.effectiveMcpTokens,
+      staticMcpTokens: measurement.staticMcpTokens,
+      deltaMcpTokens: measurement.deltaMcpTokens,
+      deltaTotalStartupTokens: measurement.deltaTotalStartupTokens,
+      coverage: measurement.coverage,
+      measuredServers: measurement.measuredServers,
+      enabledServers: measurement.enabledServers,
+      estimatedServers: measurement.estimatedServers,
+      probeFailedServers: measurement.probeFailedServers,
+      unsupportedTransportServers: measurement.unsupportedTransportServers,
+      effectivePctOf128k: measurement.effectivePctOf128k,
+      effectivePctOf200k: measurement.effectivePctOf200k,
+    };
+  }
 
   const sarif = {
     $schema: SARIF_SCHEMA,

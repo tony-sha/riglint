@@ -1,7 +1,16 @@
 // Pure browser-safe ES2022 i18n module for riglint (zero node:* imports, zero process.env, zero Intl)
 
 import { RULE_METADATA } from '../types/index.js';
-import type { LocaleOption, PillarId, ReportLocale, RigInventory, RuleId, Severity } from '../types/index.js';
+import type {
+  LocaleOption,
+  McpMeasurementCoverage,
+  McpMeasurementSource,
+  PillarId,
+  ReportLocale,
+  RigInventory,
+  RuleId,
+  Severity,
+} from '../types/index.js';
 
 export type NormalizedLocaleOption = 'auto' | ReportLocale;
 
@@ -333,6 +342,46 @@ export function getDriftStatusLabel(
 
 // ── SVG chart labels ───────────────────────────────────────────────────────
 
+const MCP_SOURCE_LABELS_EN: Readonly<Record<McpMeasurementSource, string>> = Object.freeze({
+  measured: 'measured',
+  static_no_measurement: 'no measurement',
+  static_probe_failed: 'probe failed',
+  static_unsupported_transport: 'unsupported transport',
+  static_stale_config: 'stale config',
+  static_stale_estimator: 'stale estimator',
+  static_ambiguous_duplicate: 'ambiguous duplicate',
+});
+
+const MCP_SOURCE_LABELS_ZH: Readonly<Record<McpMeasurementSource, string>> = Object.freeze({
+  measured: '已实测',
+  static_no_measurement: '无实测',
+  static_probe_failed: '探测失败',
+  static_unsupported_transport: '不支持传输',
+  static_stale_config: '配置已变更',
+  static_stale_estimator: '估算器版本已变更',
+  static_ambiguous_duplicate: '重复记录冲突',
+});
+
+export function getMcpSourceLabel(source: McpMeasurementSource, locale: ReportLocale = 'en'): string {
+  return locale === 'zh-CN' ? MCP_SOURCE_LABELS_ZH[source] : MCP_SOURCE_LABELS_EN[source];
+}
+
+const MCP_COVERAGE_LABELS_EN: Readonly<Record<McpMeasurementCoverage, string>> = Object.freeze({
+  complete: 'complete',
+  partial: 'partial',
+  none: 'none',
+});
+
+const MCP_COVERAGE_LABELS_ZH: Readonly<Record<McpMeasurementCoverage, string>> = Object.freeze({
+  complete: '完整',
+  partial: '部分',
+  none: '无',
+});
+
+export function getMcpCoverageLabel(coverage: McpMeasurementCoverage, locale: ReportLocale = 'en'): string {
+  return locale === 'zh-CN' ? MCP_COVERAGE_LABELS_ZH[coverage] : MCP_COVERAGE_LABELS_EN[coverage];
+}
+
 export interface ChartLabels {
   scoreHeading: string;
   pillarBreakdownHeading: string;
@@ -342,13 +391,17 @@ export interface ChartLabels {
   gradePillIncomplete: (grade: string) => string;
   taxHeading: string;
   taxTitle: (totalStr: string, pct128Str: string, pct200Str: string) => string;
+  taxEffectiveTitle: (totalStr: string, pct128Str: string, pct200Str: string) => string;
   taxTotalSummary: (totalStr: string, measuredStr: string) => string;
+  taxEffectiveTotalSummary: (totalStr: string, measuredMcpStr: string, staticStr: string) => string;
   taxEmpty: string;
   taxZoomedSuffix: (compact: string) => string;
   taxGlobalLegend: (tokStr: string) => string;
   taxProjectLegend: (tokStr: string) => string;
   taxSkillLegend: (tokStr: string) => string;
   taxMcpLegend: (enabled: number, disabled: number, tokStr: string) => string;
+  taxMcpMeasuredLegend: (tokStr: string) => string;
+  taxMcpEstimatedLegend: (estimatedServers: number, tokStr: string) => string;
   collisionsHeading: string;
   collisionsZeroTitle: string;
   collisionsZeroSub: string;
@@ -372,7 +425,11 @@ const CHART_LABELS_EN: ChartLabels = Object.freeze<ChartLabels>({
   taxHeading: 'COLD-START CONTEXT TAX BREAKDOWN',
   taxTitle: (totalStr, pct128Str, pct200Str) =>
     `Cold-Start Context Tax: ${totalStr} estimated startup tokens (${pct128Str} of 128k, ${pct200Str} of 200k)`,
+  taxEffectiveTitle: (totalStr, pct128Str, pct200Str) =>
+    `Cold-Start Context Tax: ${totalStr} effective startup tokens (${pct128Str} of 128k, ${pct200Str} of 200k)`,
   taxTotalSummary: (totalStr, measuredStr) => `${totalStr} tok total (${measuredStr} measured)`,
+  taxEffectiveTotalSummary: (totalStr, measuredMcpStr, staticStr) =>
+    `${totalStr} tok effective (MCP measured ${measuredMcpStr}; static ${staticStr})`,
   taxEmpty: '0 startup tokens detected',
   taxZoomedSuffix: (compact) => `${compact} (zoomed scale)`,
   taxGlobalLegend: (tokStr) => `Global Instructions (measured): ${tokStr} tok`,
@@ -380,6 +437,9 @@ const CHART_LABELS_EN: ChartLabels = Object.freeze<ChartLabels>({
   taxSkillLegend: (tokStr) => `Skill Metadata (measured): ${tokStr} tok`,
   taxMcpLegend: (enabled, disabled, tokStr) =>
     `MCP Schemas (est., ${enabled} on / ${disabled} off): ${tokStr} tok`,
+  taxMcpMeasuredLegend: (tokStr) => `MCP Schemas (measured): ${tokStr} tok`,
+  taxMcpEstimatedLegend: (estimatedServers, tokStr) =>
+    `MCP Schemas (est. unmeasured, ${estimatedServers}): ${tokStr} tok`,
   collisionsHeading: 'TOP SKILL TRIGGER COLLISIONS',
   collisionsZeroTitle: 'Zero Trigger Collisions Detected',
   collisionsZeroSub: 'All analyzed skill trigger descriptions maintain clear routing separation.',
@@ -404,13 +464,19 @@ const CHART_LABELS_ZH: ChartLabels = Object.freeze<ChartLabels>({
   taxHeading: '冷启动上下文税构成',
   taxTitle: (totalStr, pct128Str, pct200Str) =>
     `冷启动上下文税：${totalStr} 估算启动 tokens（占 128k 的 ${pct128Str}，占 200k 的 ${pct200Str}）`,
+  taxEffectiveTitle: (totalStr, pct128Str, pct200Str) =>
+    `冷启动上下文税：${totalStr} 生效启动 tokens（占 128k 的 ${pct128Str}，占 200k 的 ${pct200Str}）`,
   taxTotalSummary: (totalStr, measuredStr) => `共 ${totalStr} tok（实测 ${measuredStr}）`,
+  taxEffectiveTotalSummary: (totalStr, measuredMcpStr, staticStr) =>
+    `生效共 ${totalStr} tok（MCP 实测 ${measuredMcpStr}；静态 ${staticStr}）`,
   taxEmpty: '未检测到启动 token',
   taxZoomedSuffix: (compact) => `${compact}（放大刻度）`,
   taxGlobalLegend: (tokStr) => `全局指令（实测）：${tokStr} tok`,
   taxProjectLegend: (tokStr) => `项目指令（实测）：${tokStr} tok`,
   taxSkillLegend: (tokStr) => `技能元数据（实测）：${tokStr} tok`,
   taxMcpLegend: (enabled, disabled, tokStr) => `MCP Schema（估算 ${enabled}启/${disabled}禁）：${tokStr} tok`,
+  taxMcpMeasuredLegend: (tokStr) => `MCP Schema（实测）：${tokStr} tok`,
+  taxMcpEstimatedLegend: (estimatedServers, tokStr) => `MCP Schema（未测估算 ${estimatedServers} 个）：${tokStr} tok`,
   collisionsHeading: '技能触发冲突排行',
   collisionsZeroTitle: '未检测到技能触发冲突',
   collisionsZeroSub: '所有已分析技能的触发描述均保持清晰的路由边界。',
@@ -462,8 +528,17 @@ export interface HtmlReportLabels {
   kpiScoreLabel: string;
   kpiScoreSub: (grade: string, e: number, w: number, i: number) => string;
   kpiScoreSubIncomplete: (grade: string, e: number, w: number, i: number) => string;
+  kpiScoreStatic: (staticTotal: number, staticGrade: string) => string;
   kpiTaxLabel: string;
   kpiTaxSub: (pct200: string, cost: string) => string;
+  kpiTaxSubMeasured: (
+    pct200: string,
+    cost: string,
+    coverage: string,
+    measured: number,
+    enabled: number,
+    staticTotal: string,
+  ) => string;
   kpiCollisionsLabel: string;
   kpiCollisionsSub: (errs: number, warns: number, uniqueSkills: number) => string;
   kpiCollisionsSubIncomplete: (errs: number, warns: number, uniqueSkills: number) => string;
@@ -527,8 +602,11 @@ const HTML_LABELS_EN: HtmlReportLabels = Object.freeze<HtmlReportLabels>({
   kpiScoreSub: (grade, e, w, i) => `Grade ${grade} · ${e}E / ${w}W / ${i}I`,
   kpiScoreSubIncomplete: (grade, e, w, i) =>
     `Grade ${grade} · incomplete scan · lower bound · ${e}E / ${w}W / ${i}I`,
+  kpiScoreStatic: (staticTotal, staticGrade) => `static ${staticTotal}/${staticGrade}`,
   kpiTaxLabel: 'Startup Context Tax',
   kpiTaxSub: (pct200, cost) => `${pct200}% of 200k · ${cost}/1k turns uncached`,
+  kpiTaxSubMeasured: (pct200, cost, coverage, measured, enabled, staticTotal) =>
+    `${pct200}% of 200k · ${cost}/1k turns uncached · coverage ${coverage} (${measured}/${enabled} measured) · static ${staticTotal} tok`,
   kpiCollisionsLabel: 'Trigger Collisions',
   kpiCollisionsSub: (errs, warns, uniqueSkills) =>
     `${errs} error · ${warns} warn · ${uniqueSkills} unique skills`,
@@ -613,8 +691,11 @@ const HTML_LABELS_ZH: HtmlReportLabels = Object.freeze<HtmlReportLabels>({
   kpiScoreSub: (grade, e, w, i) => `等级 ${grade} · ${e} 错误 / ${w} 警告 / ${i} 提示`,
   kpiScoreSubIncomplete: (grade, e, w, i) =>
     `等级 ${grade} · 不完整扫描 · 下界 · ${e} 错误 / ${w} 警告 / ${i} 提示`,
+  kpiScoreStatic: (staticTotal, staticGrade) => `静态 ${staticTotal}/${staticGrade}`,
   kpiTaxLabel: '冷启动上下文税',
   kpiTaxSub: (pct200, cost) => `占 200k 的 ${pct200}% · 每千轮未缓存约 ${cost}`,
+  kpiTaxSubMeasured: (pct200, cost, coverage, measured, enabled, staticTotal) =>
+    `占 200k 的 ${pct200}% · 每千轮未缓存约 ${cost} · 覆盖率 ${coverage}（${measured}/${enabled} 已实测）· 静态 ${staticTotal} tok`,
   kpiCollisionsLabel: '触发冲突数',
   kpiCollisionsSub: (errs, warns, uniqueSkills) =>
     `${errs} 错误 · ${warns} 警告 · ${uniqueSkills} 个独立技能`,
@@ -695,6 +776,19 @@ export interface TerminalLabels {
   healthScore: string;
   pillars: string;
   contextTax: string;
+  staticBaseline: (total: number, grade: string) => string;
+  mcpSourceSummary: (
+    measured: number,
+    enabled: number,
+    estimated: number,
+    failed: number,
+    unsupported: number,
+    staticMcp: string,
+    delta: string,
+  ) => string;
+  mcpSourcesHeading: string;
+  mcpServerLine: (serverRef: string, path: string, sourceLabel: string, detail: string) => string;
+  mcpServerDetail: (measuredStr: string, staticStr: string, effectiveStr: string) => string;
   estLabel: (on: number, off: number) => string;
   turnsSuffix: string;
   inventory: string;
@@ -731,6 +825,14 @@ const TERMINAL_LABELS_EN: TerminalLabels = Object.freeze<TerminalLabels>({
   healthScore: 'Health Score ',
   pillars: 'Pillars      ',
   contextTax: 'Context Tax  ',
+  staticBaseline: (total, grade) => `static ${total}/${grade}`,
+  mcpSourceSummary: (measured, enabled, estimated, failed, unsupported, staticMcp, delta) =>
+    `MCP sources: ${measured}/${enabled} measured · ${estimated} estimated · ${failed} failed · ${unsupported} unsupported · static MCP ${staticMcp} · delta ${delta}`,
+  mcpSourcesHeading: 'MCP measurement sources',
+  mcpServerLine: (serverRef, path, sourceLabel, detail) =>
+    `  ${serverRef}  ${sourceLabel}  ${path}  ${detail}`,
+  mcpServerDetail: (measuredStr, staticStr, effectiveStr) =>
+    `measured=${measuredStr} static=${staticStr} effective=${effectiveStr}`,
   estLabel: (on, off) => `est., ${on} on / ${off} off`,
   turnsSuffix: '/1k turns',
   inventory: 'Inventory    ',
@@ -763,6 +865,14 @@ const TERMINAL_LABELS_ZH: TerminalLabels = Object.freeze<TerminalLabels>({
   healthScore: '健康度总分   ',
   pillars: '四大维度     ',
   contextTax: '上下文税     ',
+  staticBaseline: (total, grade) => `静态 ${total}/${grade}`,
+  mcpSourceSummary: (measured, enabled, estimated, failed, unsupported, staticMcp, delta) =>
+    `MCP 来源：${measured}/${enabled} 已实测 · ${estimated} 估算 · ${failed} 失败 · ${unsupported} 不支持传输 · 静态 MCP ${staticMcp} · 差值 ${delta}`,
+  mcpSourcesHeading: 'MCP 实测来源',
+  mcpServerLine: (serverRef, path, sourceLabel, detail) =>
+    `  ${serverRef}  ${sourceLabel}  ${path}  ${detail}`,
+  mcpServerDetail: (measuredStr, staticStr, effectiveStr) =>
+    `实测=${measuredStr} 静态=${staticStr} 生效=${effectiveStr}`,
   estLabel: (on, off) => `估算 ${on}启/${off}禁`,
   turnsSuffix: '/千轮',
   inventory: '资产概览     ',
@@ -815,6 +925,20 @@ export interface MarkdownLabels {
   taxSkillRow: (tok: string) => string;
   taxMcpRow: (on: number, off: number, tok: string) => string;
   taxTotalRow: (tok: string) => string;
+  taxEffectiveMcpRow: (measured: number, enabled: number, estimated: number, tok: string) => string;
+  taxCoverageRow: (
+    coverage: string,
+    measured: number,
+    enabled: number,
+    failed: number,
+    unsupported: number,
+  ) => string;
+  taxStaticBaselineRow: (
+    staticMcp: string,
+    staticTotal: string,
+    deltaMcp: string,
+    deltaTotal: string,
+  ) => string;
   collisionsHeading: string;
   collisionsHeader: string;
   planHeading: string;
@@ -859,6 +983,12 @@ const MARKDOWN_LABELS_EN: MarkdownLabels = Object.freeze<MarkdownLabels>({
   taxSkillRow: (tok) => `| Skill Metadata (deduped) | measured | ${tok} |`,
   taxMcpRow: (on, off, tok) => `| MCP Tool Schemas (${on} on / ${off} off) | estimated | ${tok} |`,
   taxTotalRow: (tok) => `| **Total Startup Tax** | **combined** | **${tok}** |`,
+  taxEffectiveMcpRow: (measured, enabled, estimated, tok) =>
+    `| Effective MCP | measured ${measured}/${enabled}, ${estimated} est. | ${tok} |`,
+  taxCoverageRow: (coverage, measured, enabled, failed, unsupported) =>
+    `| Coverage | ${coverage} (${measured}/${enabled} measured) | ${failed} failed · ${unsupported} unsupported |`,
+  taxStaticBaselineRow: (staticMcp, staticTotal, deltaMcp, deltaTotal) =>
+    `| Static Baseline | MCP ${staticMcp} · total ${staticTotal} | Δ MCP ${deltaMcp} · Δ total ${deltaTotal} |`,
   collisionsHeading: '### Skill Trigger Collisions',
   collisionsHeader: '| Skill A | Skill B | Score | Severity | Shared Terms |',
   planHeading: '### Ranked Diet Plan',
@@ -904,6 +1034,12 @@ const MARKDOWN_LABELS_ZH: MarkdownLabels = Object.freeze<MarkdownLabels>({
   taxSkillRow: (tok) => `| 技能元数据（已去重） | 实测 | ${tok} |`,
   taxMcpRow: (on, off, tok) => `| MCP 工具 Schema（${on} 启 / ${off} 禁） | 估算 | ${tok} |`,
   taxTotalRow: (tok) => `| **启动总税负** | **合计** | **${tok}** |`,
+  taxEffectiveMcpRow: (measured, enabled, estimated, tok) =>
+    `| 生效 MCP | 实测 ${measured}/${enabled}，${estimated} 个估算 | ${tok} |`,
+  taxCoverageRow: (coverage, measured, enabled, failed, unsupported) =>
+    `| 覆盖率 | ${coverage}（${measured}/${enabled} 已实测） | ${failed} 失败 · ${unsupported} 不支持传输 |`,
+  taxStaticBaselineRow: (staticMcp, staticTotal, deltaMcp, deltaTotal) =>
+    `| 静态基线 | MCP ${staticMcp} · 总计 ${staticTotal} | Δ MCP ${deltaMcp} · Δ 总计 ${deltaTotal} |`,
   collisionsHeading: '### 技能触发冲突',
   collisionsHeader: '| 技能 A | 技能 B | 相似度 | 严重度 | 共享词 |',
   planHeading: '### 优先级瘦身计划',

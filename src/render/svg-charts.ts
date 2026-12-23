@@ -204,19 +204,43 @@ export function renderScoreGaugeSvg(score: ScoreBreakdown, locale: ReportLocale 
 export function renderContextTaxSvg(tax: ContextTaxBreakdown, locale: ReportLocale = 'en'): string {
   const labels = getChartLabels(locale);
   const headingSpacing = locale === 'zh-CN' ? '0.4' : '1.2';
+  const measurement = tax.mcpMeasurement;
   const globalTok = Math.max(0, Math.round(safeNum(tax.globalInstructionsTokens, 0)));
   const projectTok = Math.max(0, Math.round(safeNum(tax.projectInstructionsTokens, 0)));
   const skillTok = Math.max(0, Math.round(safeNum(tax.skillMetadataTokens, 0)));
-  const mcpTok = Math.max(0, Math.round(safeNum(tax.estimatedMcpTokens, 0)));
+  const staticMcpTok = Math.max(0, Math.round(safeNum(tax.estimatedMcpTokens, 0)));
+  const measuredMcpTok =
+    measurement !== undefined ? Math.max(0, Math.round(safeNum(measurement.measuredMcpTokens, 0))) : 0;
+  const estimatedUnmeasuredMcpTok =
+    measurement !== undefined
+      ? Math.max(0, Math.round(safeNum(measurement.estimatedUnmeasuredMcpTokens, 0)))
+      : 0;
+  const mcpTok =
+    measurement !== undefined && tax.effectiveMcpTokens !== undefined
+      ? Math.max(0, Math.round(safeNum(tax.effectiveMcpTokens, 0)))
+      : staticMcpTok;
   const totalTok = Math.max(
     0,
-    Math.round(safeNum(tax.totalEstimatedStartupTokens, globalTok + projectTok + skillTok + mcpTok)),
+    Math.round(
+      safeNum(
+        measurement !== undefined && tax.effectiveTotalStartupTokens !== undefined
+          ? tax.effectiveTotalStartupTokens
+          : tax.totalEstimatedStartupTokens,
+        globalTok + projectTok + skillTok + mcpTok,
+      ),
+    ),
   );
   const measuredTok = Math.max(0, Math.round(safeNum(tax.measuredStartupTokens, globalTok + projectTok + skillTok)));
   const enabledMcp = Math.max(0, Math.round(safeNum(tax.enabledMcpCount, 0)));
   const disabledMcp = Math.max(0, Math.round(safeNum(tax.disabledMcpCount, 0)));
-  const pct128 = Math.max(0, safeNum(tax.pctOf128k, (totalTok / 128_000) * 100));
-  const pct200 = Math.max(0, safeNum(tax.pctOf200k, (totalTok / 200_000) * 100));
+  const pct128 =
+    measurement !== undefined
+      ? Math.max(0, safeNum(measurement.effectivePctOf128k, (totalTok / 128_000) * 100))
+      : Math.max(0, safeNum(tax.pctOf128k, (totalTok / 128_000) * 100));
+  const pct200 =
+    measurement !== undefined
+      ? Math.max(0, safeNum(measurement.effectivePctOf200k, (totalTok / 200_000) * 100))
+      : Math.max(0, safeNum(tax.pctOf200k, (totalTok / 200_000) * 100));
 
   const barX = 24;
   const barY = 84;
@@ -236,17 +260,35 @@ export function renderContextTaxSvg(tax: ContextTaxBreakdown, locale: ReportLoca
     scaleMax = Math.max(20_000, Math.ceil((Math.max(totalTok, 1) * 1.3) / 4_000) * 4_000);
   }
 
-  const key = shortHash(`tax:${globalTok}:${projectTok}:${skillTok}:${mcpTok}:${scaleMax}`);
+  const key =
+    measurement !== undefined
+      ? shortHash(
+          `tax:${globalTok}:${projectTok}:${skillTok}:${mcpTok}:${measuredMcpTok}:${estimatedUnmeasuredMcpTok}:${scaleMax}`,
+        )
+      : shortHash(`tax:${globalTok}:${projectTok}:${skillTok}:${mcpTok}:${scaleMax}`);
   const descId = `rl-t-desc-${key}`;
   const clipId = `rl-t-clip-${key}`;
   const hatchId = `rl-t-hatch-${key}`;
   const swatchHatchId = `rl-t-swatch-${key}`;
 
+  const mcpSegments =
+    measurement !== undefined
+      ? [
+          { key: 'mcp-measured', tokens: measuredMcpTok, color: TAX_COLORS.mcp, hatched: false },
+          {
+            key: 'mcp-estimated',
+            tokens: estimatedUnmeasuredMcpTok,
+            color: TAX_COLORS.mcp,
+            hatched: true,
+          },
+        ]
+      : [{ key: 'mcp', tokens: mcpTok, color: TAX_COLORS.mcp, hatched: true }];
+
   const rawSegments = [
     { key: 'global', tokens: globalTok, color: TAX_COLORS.global, hatched: false },
     { key: 'project', tokens: projectTok, color: TAX_COLORS.project, hatched: false },
     { key: 'skills', tokens: skillTok, color: TAX_COLORS.skills, hatched: false },
-    { key: 'mcp', tokens: mcpTok, color: TAX_COLORS.mcp, hatched: true },
+    ...mcpSegments,
   ].filter((s) => s.tokens > 0);
 
   let cursor = barX;
@@ -286,38 +328,77 @@ export function renderContextTaxSvg(tax: ContextTaxBreakdown, locale: ReportLoca
   }
 
   const midScale = scaleMax / 2;
-  const totalSummary = labels.taxTotalSummary(formatInt(totalTok), formatInt(measuredTok));
+  const totalSummary =
+    measurement !== undefined
+      ? labels.taxEffectiveTotalSummary(
+          formatInt(totalTok),
+          formatInt(measuredMcpTok),
+          formatInt(staticMcpTok),
+        )
+      : labels.taxTotalSummary(formatInt(totalTok), formatInt(measuredTok));
 
-  const legendItems = [
+  const legendEntries: Array<{ swatch: string; label: string }> = [
     {
-      x: 24,
-      y: 158,
-      swatch: `<rect x="24" y="148" width="12" height="12" rx="2.5" fill="${TAX_COLORS.global}"/>`,
+      swatch: `<rect x="0" y="0" width="12" height="12" rx="2.5" fill="${TAX_COLORS.global}"/>`,
       label: labels.taxGlobalLegend(formatInt(globalTok)),
     },
     {
-      x: 388,
-      y: 158,
-      swatch: `<rect x="388" y="148" width="12" height="12" rx="2.5" fill="${TAX_COLORS.project}"/>`,
+      swatch: `<rect x="0" y="0" width="12" height="12" rx="2.5" fill="${TAX_COLORS.project}"/>`,
       label: labels.taxProjectLegend(formatInt(projectTok)),
     },
     {
-      x: 24,
-      y: 180,
-      swatch: `<rect x="24" y="170" width="12" height="12" rx="2.5" fill="${TAX_COLORS.skills}"/>`,
+      swatch: `<rect x="0" y="0" width="12" height="12" rx="2.5" fill="${TAX_COLORS.skills}"/>`,
       label: labels.taxSkillLegend(formatInt(skillTok)),
     },
-    {
-      x: 388,
-      y: 180,
-      swatch: `<rect x="388" y="170" width="12" height="12" rx="2.5" fill="url(#${swatchHatchId})" stroke="${TAX_COLORS.mcp}" stroke-width="0.75"/>`,
-      label: labels.taxMcpLegend(enabledMcp, disabledMcp, formatInt(mcpTok)),
-    },
   ];
+  if (measurement !== undefined) {
+    if (measuredMcpTok > 0) {
+      legendEntries.push({
+        swatch: `<rect x="0" y="0" width="12" height="12" rx="2.5" fill="${TAX_COLORS.mcp}"/>`,
+        label: labels.taxMcpMeasuredLegend(formatInt(measuredMcpTok)),
+      });
+    }
+    if (estimatedUnmeasuredMcpTok > 0) {
+      legendEntries.push({
+        swatch: `<rect x="0" y="0" width="12" height="12" rx="2.5" fill="url(#${swatchHatchId})" stroke="${TAX_COLORS.mcp}" stroke-width="0.75"/>`,
+        label: labels.taxMcpEstimatedLegend(
+          Math.max(0, Math.round(safeNum(measurement.estimatedServers, 0))),
+          formatInt(estimatedUnmeasuredMcpTok),
+        ),
+      });
+    }
+  } else {
+    legendEntries.push({
+      swatch: `<rect x="0" y="0" width="12" height="12" rx="2.5" fill="url(#${swatchHatchId})" stroke="${TAX_COLORS.mcp}" stroke-width="0.75"/>`,
+      label: labels.taxMcpLegend(enabledMcp, disabledMcp, formatInt(mcpTok)),
+    });
+  }
+
+  const legendRows = Math.max(1, Math.ceil(legendEntries.length / 2));
+  const svgHeight = 178 + (legendRows - 1) * 22;
+  const legendItems = legendEntries.map((entry, idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const swatchX = col === 0 ? 24 : 388;
+    const swatchY = 148 + row * 22;
+    return {
+      x: swatchX + 19,
+      y: swatchY + 10,
+      swatch: entry.swatch.replace(
+        '<rect x="0" y="0"',
+        `<rect x="${swatchX}" y="${swatchY}"`,
+      ),
+      label: entry.label,
+    };
+  });
 
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 200" width="760" height="200" role="img" aria-labelledby="${descId}">`,
-    `  <title id="${descId}">${escapeText(labels.taxTitle(formatInt(totalTok), formatPct(pct128), formatPct(pct200)))}</title>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 ${svgHeight}" width="760" height="${svgHeight}" role="img" aria-labelledby="${descId}">`,
+    `  <title id="${descId}">${escapeText(
+      measurement !== undefined
+        ? labels.taxEffectiveTitle(formatInt(totalTok), formatPct(pct128), formatPct(pct200))
+        : labels.taxTitle(formatInt(totalTok), formatPct(pct128), formatPct(pct200)),
+    )}</title>`,
     `  <defs>`,
     `    <clipPath id="${clipId}">`,
     `      <rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" rx="6"/>`,
@@ -331,7 +412,7 @@ export function renderContextTaxSvg(tax: ContextTaxBreakdown, locale: ReportLoca
     `      <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(255,255,255,0.5)" stroke-width="2.2"/>`,
     `    </pattern>`,
     `  </defs>`,
-    `  <rect x="0.5" y="0.5" width="759" height="199" rx="12" fill="var(--rl-surface, #faf8f5)" stroke="var(--rl-border, #e2dcd3)"/>`,
+    `  <rect x="0.5" y="0.5" width="759" height="${svgHeight - 1}" rx="12" fill="var(--rl-surface, #faf8f5)" stroke="var(--rl-border, #e2dcd3)"/>`,
     `  <text x="24" y="26" font-family="${SVG_FONT}" font-size="10" font-weight="700" letter-spacing="${headingSpacing}" fill="var(--rl-muted, #5c574f)">${escapeText(labels.taxHeading)}</text>`,
     `  <text x="24" y="51" font-family="${SVG_FONT}" font-size="14" font-weight="700" fill="var(--rl-ink, #181715)">${escapeText(totalSummary)}</text>`,
     `  <rect x="492" y="34" width="116" height="22" rx="11" fill="var(--rl-surface-alt, #ebe6de)" stroke="var(--rl-border, #d8d1c7)"/>`,
@@ -348,7 +429,7 @@ export function renderContextTaxSvg(tax: ContextTaxBreakdown, locale: ReportLoca
     `  <text x="${barX + barW}" y="133" text-anchor="end" font-family="${SVG_MONO}" font-size="10" fill="var(--rl-muted, #5c574f)">${escapeText(showWindowLines ? formatCompact(scaleMax) : labels.taxZoomedSuffix(formatCompact(scaleMax)))}</text>`,
     ...legendItems.map(
       (item) =>
-        `  <g>${item.swatch}<text x="${item.x + 19}" y="${item.y}" font-family="${SVG_FONT}" font-size="11" fill="var(--rl-ink, #181715)">${escapeText(item.label)}</text></g>`,
+        `  <g>${item.swatch}<text x="${item.x}" y="${item.y}" font-family="${SVG_FONT}" font-size="11" fill="var(--rl-ink, #181715)">${escapeText(item.label)}</text></g>`,
     ),
     `</svg>`,
   ].join('\n');

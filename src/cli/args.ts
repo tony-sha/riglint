@@ -38,6 +38,8 @@ export interface ParsedCliArgs {
   htmlPath: string | null;
   jsonOutPath: string | null;
   sarifOutPath: string | null;
+  measurementsPath: string | null;
+  measurementsOutPath: string | null;
   plan: boolean;
   redact: boolean;
   deterministic: boolean;
@@ -124,6 +126,8 @@ const VALUE_FLAGS = new Set([
   '--sarif-out',
   '--output-dir',
   '--lang',
+  '--measurements',
+  '--measurements-out',
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -175,6 +179,7 @@ const ALLOWED_NEW_FLAGS: Record<string, Set<string>> = {
     '--timeout-ms',
     '--trace-out',
     '--json',
+    '--measurements-out',
   ]),
 };
 
@@ -273,6 +278,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     htmlPath: null,
     jsonOutPath: null,
     sarifOutPath: null,
+    measurementsPath: null,
+    measurementsOutPath: null,
     plan: false,
     redact: true,
     deterministic: false,
@@ -442,6 +449,32 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         result.sarifOutPath = getVal();
         seenFlags.add(flag);
         break;
+      case '--measurements': {
+        if (newMode) {
+          result.measurementsPath = validateFlagString(getVal());
+        } else {
+          const value = getVal();
+          if (value === '' || value.includes('\0') || value === '-') {
+            throw new CliArgError('Invalid value for --measurements.');
+          }
+          result.measurementsPath = value;
+        }
+        seenFlags.add(flag);
+        break;
+      }
+      case '--measurements-out': {
+        if (newMode) {
+          result.measurementsOutPath = validateFlagString(getVal());
+        } else {
+          const value = getVal();
+          if (value === '' || value.includes('\0') || value === '-') {
+            throw new CliArgError('Invalid value for --measurements-out.');
+          }
+          result.measurementsOutPath = value;
+        }
+        seenFlags.add(flag);
+        break;
+      }
       case '--plan':
         result.plan = true;
         seenFlags.add(flag);
@@ -707,13 +740,31 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       if (sub === 'mcp') {
         result.serverName = name;
       } else {
-        if (seenFlags.has('--framing') || seenFlags.has('--timeout-ms')) {
+        if (
+          seenFlags.has('--framing') ||
+          seenFlags.has('--timeout-ms') ||
+          seenFlags.has('--measurements-out')
+        ) {
           fail('Unsupported flag for this command.');
         }
         result.skillName = name;
       }
       return result;
     }
+  }
+
+  if (
+    result.measurementsPath !== null &&
+    result.command !== 'scan' &&
+    result.command !== 'plan'
+  ) {
+    throw new CliArgError('--measurements is only supported with scan, plan, or audit.');
+  }
+  if (
+    result.measurementsOutPath !== null &&
+    !(result.command === 'probe' && result.subcommand === 'mcp')
+  ) {
+    throw new CliArgError('--measurements-out is only supported with probe mcp.');
   }
 
   if (result.command === 'preset') {
@@ -823,7 +874,8 @@ export function formatHelpText(version: string): string {
     '  riglint adapter claude-transcript --trace <file> [--input <file|->]',
     '                                          Import Claude Code transcript JSONL from stdin or a file',
     '  riglint trace-watch <trace.jsonl> [dir] Watch a trace file and print redacted reports',
-    '  riglint probe mcp <server> [dir]        Run an explicit MCP startup/tools probe',
+    '  riglint probe mcp <server> [dir] [--measurements-out <file>]',
+    '                                          Run an explicit MCP startup/tools probe',
     '  riglint probe skill <skill> [dir]       Inspect a skill bundle without executing it',
     '',
     `Presets: ${PRESET_NAMES.join(', ')}`,
@@ -835,6 +887,7 @@ export function formatHelpText(version: string): string {
     '  --fail-on <error|warn>        Strict CI gate severity threshold (implies --strict)',
     '  --min-score <0-100>           Exit 2 when total score is below threshold',
     '  --max-startup-tokens <n>      Override RL-TAX-01 startup token warn threshold',
+    '  --measurements <file>         Apply probe MCP measurement records (scan/plan only)',
     '  --json                        Emit redacted JSON report to stdout',
     '  --markdown                    Emit redacted Markdown report to stdout',
     '  --sarif                       Emit redacted SARIF 2.1.0 report to stdout',

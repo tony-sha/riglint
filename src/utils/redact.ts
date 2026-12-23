@@ -301,6 +301,66 @@ export function scrubUrlOriginPath(rawUrl: string): string | null {
 export function redactReport(report: RigLintReport, opts?: RedactOptions): RigLintReport {
   const redact = (s: string): string => redactText(s, opts);
 
+  const redactedScore: RigLintReport['score'] = {
+    total: report.score.total,
+    grade: report.score.grade,
+    ...(report.score.lowerBound !== undefined ? { lowerBound: report.score.lowerBound } : {}),
+    ...(report.score.incomplete !== undefined ? { incomplete: report.score.incomplete } : {}),
+    pillars: {
+      'context-budget': { ...report.score.pillars['context-budget'] },
+      'trigger-clarity': { ...report.score.pillars['trigger-clarity'] },
+      'rule-hygiene': { ...report.score.pillars['rule-hygiene'] },
+      'sync-structure': { ...report.score.pillars['sync-structure'] },
+    },
+  };
+  if (report.score.staticTotal !== undefined) redactedScore.staticTotal = report.score.staticTotal;
+  if (report.score.staticGrade !== undefined) redactedScore.staticGrade = report.score.staticGrade;
+
+  const redactedTax: RigLintReport['contextTax'] = { ...report.contextTax };
+  if (report.contextTax.mcpMeasurement !== undefined) {
+    const m = report.contextTax.mcpMeasurement;
+    const servers = m.servers.map((srv) => {
+      const detail: typeof srv = {
+        serverRef: srv.serverRef,
+        displayPath: redact(srv.displayPath),
+        transport: srv.transport,
+        source: srv.source,
+        staticTokens: srv.staticTokens,
+        effectiveTokens: srv.effectiveTokens,
+      };
+      if (srv.measuredTokens !== undefined) detail.measuredTokens = srv.measuredTokens;
+      if (srv.toolCount !== undefined) detail.toolCount = srv.toolCount;
+      if (srv.probedAt !== undefined) detail.probedAt = redact(srv.probedAt);
+      return detail;
+    });
+    redactedTax.mcpMeasurement = {
+      schemaVersion: m.schemaVersion,
+      coverage: m.coverage,
+      enabledServers: m.enabledServers,
+      measuredServers: m.measuredServers,
+      estimatedServers: m.estimatedServers,
+      probeFailedServers: m.probeFailedServers,
+      unsupportedTransportServers: m.unsupportedTransportServers,
+      staticMcpTokens: m.staticMcpTokens,
+      staticTotalStartupTokens: m.staticTotalStartupTokens,
+      measuredMcpTokens: m.measuredMcpTokens,
+      estimatedUnmeasuredMcpTokens: m.estimatedUnmeasuredMcpTokens,
+      effectiveMcpTokens: m.effectiveMcpTokens,
+      effectiveTotalStartupTokens: m.effectiveTotalStartupTokens,
+      deltaMcpTokens: m.deltaMcpTokens,
+      deltaTotalStartupTokens: m.deltaTotalStartupTokens,
+      effectivePctOf128k: m.effectivePctOf128k,
+      effectivePctOf200k: m.effectivePctOf200k,
+      effectiveCostPer1000TurnsUncachedUsd: m.effectiveCostPer1000TurnsUncachedUsd,
+      effectiveCostPer1000TurnsCachedUsd: m.effectiveCostPer1000TurnsCachedUsd,
+      unmatchedRecords: m.unmatchedRecords,
+      staleRecords: m.staleRecords,
+      ambiguousRecords: m.ambiguousRecords,
+      ignoredDisabledRecords: m.ignoredDisabledRecords,
+      servers,
+    };
+  }
+
   return {
     schemaVersion: report.schemaVersion,
     toolVersion: report.toolVersion,
@@ -309,19 +369,8 @@ export function redactReport(report: RigLintReport, opts?: RedactOptions): RigLi
     ...(report.locale !== undefined ? { locale: report.locale } : {}),
     mode: report.mode,
     summary: { ...report.summary },
-    score: {
-      total: report.score.total,
-      grade: report.score.grade,
-      ...(report.score.lowerBound !== undefined ? { lowerBound: report.score.lowerBound } : {}),
-      ...(report.score.incomplete !== undefined ? { incomplete: report.score.incomplete } : {}),
-      pillars: {
-        'context-budget': { ...report.score.pillars['context-budget'] },
-        'trigger-clarity': { ...report.score.pillars['trigger-clarity'] },
-        'rule-hygiene': { ...report.score.pillars['rule-hygiene'] },
-        'sync-structure': { ...report.score.pillars['sync-structure'] },
-      },
-    },
-    contextTax: { ...report.contextTax },
+    score: redactedScore,
+    contextTax: redactedTax,
     findings: report.findings.map((f) => ({
       id: f.id,
       ruleId: f.ruleId,

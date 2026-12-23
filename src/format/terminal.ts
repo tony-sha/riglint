@@ -1,6 +1,12 @@
 // Compact, ANSI-safe terminal report formatter (browser-safe ES2022, pure options.color flag)
 
-import { getPillarShortLabel, getSeverityLabel, getTerminalLabels, resolveReportLocale } from '../i18n/index.js';
+import {
+  getMcpSourceLabel,
+  getPillarShortLabel,
+  getSeverityLabel,
+  getTerminalLabels,
+  resolveReportLocale,
+} from '../i18n/index.js';
 import type {
   Finding,
   FormatOptions,
@@ -81,6 +87,11 @@ function severityTag(sev: Severity, useColor: boolean, locale: ReportLocale): st
   return wrapAnsi('36', 'INFO', useColor);
 }
 
+function formatSignedInt(value: number): string {
+  const safe = Number.isFinite(value) ? Math.round(value) : 0;
+  return safe > 0 ? `+${formatInt(safe)}` : formatInt(safe);
+}
+
 function gradeColor(grade: RigLintReport['score']['grade']): string {
   if (grade === 'A') return '1;32';
   if (grade === 'B') return '1;34';
@@ -88,11 +99,15 @@ function gradeColor(grade: RigLintReport['score']['grade']): string {
   return '1;31';
 }
 
-function buildContextTaxBar(tax: RigLintReport['contextTax'], width: number): string {
+function buildContextTaxBar(
+  tax: RigLintReport['contextTax'],
+  width: number,
+  mcpTokensOverride?: number,
+): string {
   const globalTok = Math.max(0, tax.globalInstructionsTokens);
   const projectTok = Math.max(0, tax.projectInstructionsTokens);
   const skillTok = Math.max(0, tax.skillMetadataTokens);
-  const mcpTok = Math.max(0, tax.estimatedMcpTokens);
+  const mcpTok = Math.max(0, mcpTokensOverride ?? tax.estimatedMcpTokens);
   const total = globalTok + projectTok + skillTok + mcpTok;
   if (total <= 0) return '·'.repeat(width);
 
@@ -156,7 +171,11 @@ export function formatTerminalReport(
     ? `${scoreVal}/100 (${safeReport.score.grade}) · ${labels.incompleteScanLowerBound}`
     : `${scoreVal}/100 (${safeReport.score.grade})`;
   const gradeBadge = wrapAnsi(gradeColor(safeReport.score.grade), scoreText, useColor);
-  lines.push(`${labels.healthScore} [${scoreBar}] ${gradeBadge}`);
+  const staticScoreNote =
+    safeReport.score.staticTotal !== undefined && safeReport.score.staticGrade !== undefined
+      ? `  ${dim(labels.staticBaseline(safeReport.score.staticTotal, safeReport.score.staticGrade))}`
+      : '';
+  lines.push(`${labels.healthScore} [${scoreBar}] ${gradeBadge}${staticScoreNote}`);
 
   const pillarLine = PILLAR_IDS.map((id) => {
     const entry = safeReport.score.pillars[id];
@@ -168,13 +187,41 @@ export function formatTerminalReport(
 
   // Context Tax breakdown
   const tax = safeReport.contextTax;
-  const taxBar = buildContextTaxBar(tax, 24);
+  const measurement = tax.mcpMeasurement;
+  const effectiveMcpTokens =
+    measurement !== undefined && tax.effectiveMcpTokens !== undefined
+      ? tax.effectiveMcpTokens
+      : tax.estimatedMcpTokens;
+  const effectiveTotalTokens =
+    measurement !== undefined && tax.effectiveTotalStartupTokens !== undefined
+      ? tax.effectiveTotalStartupTokens
+      : tax.totalEstimatedStartupTokens;
+  const pct128 = measurement !== undefined ? measurement.effectivePctOf128k : tax.pctOf128k;
+  const pct200 = measurement !== undefined ? measurement.effectivePctOf200k : tax.pctOf200k;
+  const costUncached =
+    measurement !== undefined ? measurement.effectiveCostPer1000TurnsUncachedUsd : tax.estCostPer1000TurnsUncachedUsd;
+  const taxBar = buildContextTaxBar(tax, 24, measurement !== undefined ? effectiveMcpTokens : undefined);
   lines.push(
-    `${labels.contextTax} [${taxBar}] ${formatInt(tax.totalEstimatedStartupTokens)} tok (${tax.pctOf128k.toFixed(1)}% 128k | ${tax.pctOf200k.toFixed(1)}% 200k)`,
+    `${labels.contextTax} [${taxBar}] ${formatInt(effectiveTotalTokens)} tok (${pct128.toFixed(1)}% 128k | ${pct200.toFixed(1)}% 200k)`,
   );
+  if (measurement !== undefined) {
+    lines.push(
+      dim(
+        `              ${labels.mcpSourceSummary(
+          measurement.measuredServers,
+          measurement.enabledServers,
+          measurement.estimatedServers,
+          measurement.probeFailedServers,
+          measurement.unsupportedTransportServers,
+          formatInt(measurement.staticMcpTokens),
+          formatSignedInt(measurement.deltaMcpTokens),
+        )}`,
+      ),
+    );
+  }
   lines.push(
     dim(
-      `              G=${formatInt(tax.globalInstructionsTokens)}  P=${formatInt(tax.projectInstructionsTokens)}  S=${formatInt(tax.skillMetadataTokens)}  M=${formatInt(tax.estimatedMcpTokens)} (${labels.estLabel(tax.enabledMcpCount, tax.disabledMcpCount)})  ~${formatUsd(tax.estCostPer1000TurnsUncachedUsd)}${labels.turnsSuffix}`,
+      `              G=${formatInt(tax.globalInstructionsTokens)}  P=${formatInt(tax.projectInstructionsTokens)}  S=${formatInt(tax.skillMetadataTokens)}  M=${formatInt(effectiveMcpTokens)} (${labels.estLabel(tax.enabledMcpCount, tax.disabledMcpCount)})  ~${formatUsd(costUncached)}${labels.turnsSuffix}`,
     ),
   );
 
@@ -184,6 +231,29 @@ export function formatTerminalReport(
   lines.push(
     `${labels.summary} ${labels.summaryLine(safeReport.summary.errors, safeReport.summary.warnings, safeReport.summary.infos, safeReport.collisions.length)}`,
   );
+
+  if (options?.verbose === true && measurement !== undefined) {
+    lines.push('');
+    lines.push(bold(labels.mcpSourcesHeading));
+    const servers = [...measurement.servers].sort((a, b) => cmpCodeUnit(a.serverRef, b.serverRef));
+    for (const server of servers) {
+      const detail = labels.mcpServerDetail(
+        server.measuredTokens !== undefined ? formatInt(server.measuredTokens) : '—',
+        formatInt(server.staticTokens),
+        formatInt(server.effectiveTokens),
+      );
+      lines.push(
+        dim(
+          labels.mcpServerLine(
+            clean(server.serverRef),
+            clean(server.displayPath),
+            getMcpSourceLabel(server.source, locale),
+            detail,
+          ),
+        ),
+      );
+    }
+  }
 
   // Top 3 Diet Plan wins
   if (options?.showPlan !== false && safeReport.dietPlan.length > 0) {

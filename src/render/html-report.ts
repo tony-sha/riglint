@@ -4,6 +4,7 @@
 import {
   getDriftStatusLabel,
   getHtmlLabels,
+  getMcpCoverageLabel,
   getPillarLabel,
   getPillarShortLabel,
   getScopeLabel,
@@ -999,10 +1000,48 @@ export function renderHtmlReport(
     ? { ...safeReport.score, lowerBound: true, incomplete: true }
     : safeReport.score;
 
-  const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${REPORT_SCRIPT_CSP_HASH}'; img-src data:; base-uri 'none'; form-action 'none';`;
+  const hasMeasurement = safeReport.contextTax.mcpMeasurement !== undefined;
+  const inlineScript = hasMeasurement
+    ? REPORT_INLINE_SCRIPT.replace(
+        'report.contextTax.totalEstimatedStartupTokens',
+        '(report.contextTax.effectiveTotalStartupTokens != null ? report.contextTax.effectiveTotalStartupTokens : report.contextTax.totalEstimatedStartupTokens)',
+      ).replace(
+        'report.contextTax.pctOf200k',
+        '(report.contextTax.mcpMeasurement && report.contextTax.mcpMeasurement.effectivePctOf200k != null ? report.contextTax.mcpMeasurement.effectivePctOf200k : report.contextTax.pctOf200k)',
+      )
+    : REPORT_INLINE_SCRIPT;
+  const scriptCspHash = hasMeasurement ? sha256Base64(inlineScript) : REPORT_SCRIPT_CSP_HASH;
+  const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${scriptCspHash}'; img-src data:; base-uri 'none'; form-action 'none';`;
 
   const scoreSvg = renderScoreGaugeSvg(scoreForChart, locale);
   const taxSvg = renderContextTaxSvg(safeReport.contextTax, locale);
+  const tax = safeReport.contextTax;
+  const measurement = tax.mcpMeasurement;
+  const kpiScoreBase = scanIncomplete
+    ? labels.kpiScoreSubIncomplete(safeReport.score.grade, safeReport.summary.errors, safeReport.summary.warnings, safeReport.summary.infos)
+    : labels.kpiScoreSub(safeReport.score.grade, safeReport.summary.errors, safeReport.summary.warnings, safeReport.summary.infos);
+  const kpiScoreSubText =
+    safeReport.score.staticTotal !== undefined && safeReport.score.staticGrade !== undefined
+      ? `${kpiScoreBase} · ${labels.kpiScoreStatic(safeReport.score.staticTotal, safeReport.score.staticGrade)}`
+      : kpiScoreBase;
+  const kpiTaxTotal =
+    measurement !== undefined && tax.effectiveTotalStartupTokens !== undefined
+      ? tax.effectiveTotalStartupTokens
+      : tax.totalEstimatedStartupTokens;
+  const kpiTaxSubText =
+    measurement !== undefined
+      ? labels.kpiTaxSubMeasured(
+          measurement.effectivePctOf200k.toFixed(1),
+          formatUsd(measurement.effectiveCostPer1000TurnsUncachedUsd),
+          getMcpCoverageLabel(measurement.coverage, locale),
+          measurement.measuredServers,
+          measurement.enabledServers,
+          formatInt(measurement.staticTotalStartupTokens),
+        )
+      : labels.kpiTaxSub(
+          tax.pctOf200k.toFixed(1),
+          formatUsd(tax.estCostPer1000TurnsUncachedUsd),
+        );
   const collisionsSvg = renderCollisionsSvg(safeReport.collisions, locale);
 
   const privacyBadge = safeReport.redacted
@@ -1058,16 +1097,12 @@ export function renderHtmlReport(
     `      <div class="rl-kpi">`,
     `        <div class="rl-kpi-label">${cleanHtml(labels.kpiScoreLabel)}</div>`,
     `        <div class="rl-kpi-val">${Math.round(safeReport.score.total)}<span style="font-size:15px;font-weight:500;color:var(--rl-muted)">/100</span></div>`,
-    `        <div class="rl-kpi-sub">${cleanHtml(
-          scanIncomplete
-            ? labels.kpiScoreSubIncomplete(safeReport.score.grade, safeReport.summary.errors, safeReport.summary.warnings, safeReport.summary.infos)
-            : labels.kpiScoreSub(safeReport.score.grade, safeReport.summary.errors, safeReport.summary.warnings, safeReport.summary.infos),
-        )}</div>`,
+    `        <div class="rl-kpi-sub">${cleanHtml(kpiScoreSubText)}</div>`,
     `      </div>`,
     `      <div class="rl-kpi">`,
     `        <div class="rl-kpi-label">${cleanHtml(labels.kpiTaxLabel)}</div>`,
-    `        <div class="rl-kpi-val">${formatInt(safeReport.contextTax.totalEstimatedStartupTokens)}</div>`,
-    `        <div class="rl-kpi-sub">${cleanHtml(labels.kpiTaxSub(safeReport.contextTax.pctOf200k.toFixed(1), formatUsd(safeReport.contextTax.estCostPer1000TurnsUncachedUsd)))}</div>`,
+    `        <div class="rl-kpi-val">${formatInt(kpiTaxTotal)}</div>`,
+    `        <div class="rl-kpi-sub">${cleanHtml(kpiTaxSubText)}</div>`,
     `      </div>`,
     `      <div class="rl-kpi">`,
     `        <div class="rl-kpi-label">${cleanHtml(labels.kpiCollisionsLabel)}</div>`,
@@ -1099,7 +1134,7 @@ export function renderHtmlReport(
     `  </main>`,
     `  <script type="application/json" id="riglint-data">${escapeJsonForScript(safeReport)}</script>`,
     `  <script type="application/json" id="riglint-ui">${escapeJsonForScript(labels.ui)}</script>`,
-    `  <script>${REPORT_INLINE_SCRIPT}</script>`,
+    `  <script>${inlineScript}</script>`,
     `</body>`,
     `</html>`,
     ``,

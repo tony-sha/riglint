@@ -94,7 +94,7 @@ riglint hook claude-code --trace <file> # Claude Code hook adapter (JSON on stdi
 riglint adapter codex-exec --trace <file> [--input <file>]           # Codex exec JSONL adapter
 riglint adapter claude-transcript --trace <file> [--input <file|->]  # Claude Code transcript JSONL adapter
 riglint trace-watch <trace.jsonl> [dir] # Re-analyze a growing trace file
-riglint probe mcp <server-name> [dir]   # Explicit MCP startup + tools/list probe
+riglint probe mcp <server-name> [dir] [--measurements-out <file>]  # Explicit MCP startup + tools/list probe
 riglint probe skill <skill-name> [dir]  # Explicit skill metadata probe (no script execution)
 ```
 
@@ -105,6 +105,7 @@ Common flags:
 - `--strict` — exit `2` on any `error` finding or score below `--min-score`
 - `--min-score <0-100>` — enforce minimum score threshold (exits `2` below threshold)
 - `--max-startup-tokens <n>` — override `RL-TAX-01` startup token warn threshold
+- `--measurements <file>` — backfill static audits with explicit `probe mcp` measurements (static audit commands only)
 - `--json` / `--markdown` / `--sarif` — emit redacted output to stdout
 - `--html <path>` / `--json-out <path>` / `--sarif-out <path>` — write redacted report files
 - `--deterministic` — omit wall-clock timestamps for byte-identical artifacts
@@ -168,6 +169,22 @@ riglint probe skill demo-skill . --json
 - **Safety & disclosures**: `mcp-proxy` forwards the child server's stderr byte-for-byte (not recorded in the trace). `probe mcp` launches the configured local MCP server and only skips `tools/call`; the server process itself may access the network. `probe mcp` negotiates the strict MCP protocol version `2025-03-26` (a mismatched returned version fails as `version_mismatch`; an omitted returned version field is tolerated), accepts the JSON/TOML transport aliases `stdio`/`local`, `http`/`streamable-http`/`streamable_http`/`remote`, and `sse` case-insensitively with whitespace trimmed and a recognized explicit transport overriding `command`/`url`, and preserves the fixed CLI error-code/exit-code contract (runtime probe failures exit `1` and report `ok: false` on stdout/JSON; fixed configuration/usage errors exit `1` and print only `riglint: <CODE>` on stderr). The probe's `configHash` binds `command`/`args`/URL origin+path but not `env`/`cwd`, so post-scan edits to only `env`/`cwd` are not detected. `trace-watch` scans the static baseline once and does not refresh it until restarted. Codex JSONL replay without duration fields yields near-zero durations. `adapter claude-transcript` maps only the documented Claude Code JSONL `tool_use`/`tool_result` structures, ignores unknown line schemas (which can leave a session incomplete), does not infer startup tokens (RL-RUN-06 stays skipped), does not merge sidechain turns into the main turn, and does not deduplicate repeated imports in v1. `probe skill` reads only in-memory metadata and never executes scripts.
 
 See [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters.md) for hook configuration, proxy wrappers, pipeline examples, error codes, and the full privacy disclosures.
+
+---
+
+## Measured MCP Schema Tokens
+
+By default every enabled MCP server is estimated at 1,800 startup tokens. To use real `tools/list` schema token counts instead, explicitly probe local stdio servers into a measurement file and pass it to static audit:
+
+```bash
+riglint probe mcp example-server . --measurements-out .riglint/mcp-measurements.json
+riglint scan . --measurements .riglint/mcp-measurements.json --html report.html
+```
+
+- **Measurement file**: bounded local JSON — at most 1 MiB and 1,000 records, strict UTF-8. Each record contains only `serverRef` (12 lowercase hex), `configHash` (64 lowercase hex), `transport` (`stdio` · `http` · `sse` · `unknown`), `ok`, `toolCount` (0..10,000), `schemaTokenEstimate` (0..5,000,000), `tokenEstimatorVersion`, optional `probedAt` (ISO 8601), and a fixed `failureCode` (`timeout` · `spawn_error` · `protocol_error` · `tool_error` · `unsupported_transport` · `unknown`) for failed probes. Raw server names, commands, args, env, URLs, paths, tool names, and error messages are never stored; unknown fields are ignored. Invalid JSON, oversized files, symlinks, and non-regular files fail with fixed `MEASUREMENTS_*` codes without echoing paths or contents.
+- **Probe workflow**: `probe mcp <server> --measurements-out <file>` starts only the configured stdio server, runs `initialize` + `tools/list` (never `tools/call`), and atomically writes or merges a record (replacing the same `serverRef`, sorted by `serverRef`, mode `0600`). Failed probes still write a zero-token record with a fixed `failureCode`. Existing target files are validated before any child process is spawned. Without `--measurements-out`, no file is written. HTTP/SSE servers are never probed and stay static.
+- **Static vs effective**: a record backfills only when `serverRef`, `configHash`, `transport: stdio`, and the current `tokenEstimatorVersion` all match the scanned server and `ok` is `true`; conflicting duplicates are resolved by newest `probedAt`, otherwise marked ambiguous. Other servers keep the static estimate (`1,800` or configured custom assumption). Reports show effective MCP tokens (measured + estimated unmeasured) and effective startup total (measured instructions/skills + effective MCP) while retaining static fields (`estimatedMcpTokens`, `totalEstimatedStartupTokens`) and score baseline (`staticTotal` / `staticGrade`). Coverage is `complete`, `partial`, or `none`. `RL-TAX-01` evaluates the effective total and `RL-TAX-04` keeps its count-based trigger.
+- **Trace relationship**: measurements apply only to static audit, scoring, and reports. `riglint trace` and trace baseline fingerprints remain purely static; `RL-RUN-06` still compares runtime startup tokens with the static estimate. Default audits never probe MCP servers, read implicit caches, or make network requests.
 
 ---
 

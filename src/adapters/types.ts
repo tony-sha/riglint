@@ -108,6 +108,7 @@ export interface McpProbeOptions {
   traceOutPath?: string;
   toolVersion?: string;
   env?: Record<string, string | undefined>;
+  nowMs?: () => number;
 }
 
 export type McpProbeFailureStage = 'spawn' | 'initialize' | 'tools/list';
@@ -155,6 +156,9 @@ export interface McpProbeResult {
   toolsListMs: number;
   toolCount: number;
   schemaTokenEstimate: number;
+  configHash: string;
+  tokenEstimatorVersion: string;
+  probedAt: string;
   failureCode?: 'timeout' | 'spawn_error' | 'protocol_error';
   /** Diagnostics below are only present when `ok` is false. */
   failureStage?: McpProbeFailureStage;

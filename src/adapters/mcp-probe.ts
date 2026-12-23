@@ -122,6 +122,10 @@ function validateOptions(options: McpProbeOptions): {
     timeoutMs = t;
   }
 
+  if (options.nowMs !== undefined && typeof options.nowMs !== 'function') {
+    throw new AdapterError('ADAPTER_INVALID_ARGUMENT');
+  }
+
   return { serverName, framing, timeoutMs };
 }
 
@@ -639,6 +643,12 @@ export async function runMcpProbe(options: McpProbeOptions): Promise<McpProbeRes
   const { serverName, framing, timeoutMs } = validateOptions(options);
 
   const context = createAdapterContext({ projectDir: options.projectDir, env: options.env });
+  const nowMs = options.nowMs ?? Date.now;
+  let probedAtMs = nowMs();
+  if (typeof probedAtMs !== 'number' || !Number.isFinite(probedAtMs)) {
+    throw new AdapterError('ADAPTER_INVALID_ARGUMENT');
+  }
+  const probedAt = new Date(probedAtMs).toISOString();
   const { server } = resolveMcpServerForLaunch(context.fullInventory, serverName, {
     agent: options.agent,
     scope: options.scope,
@@ -737,6 +747,9 @@ export async function runMcpProbe(options: McpProbeOptions): Promise<McpProbeRes
     toolsListMs: clampDurationMs(execution.toolsListMs),
     toolCount: execution.toolCount,
     schemaTokenEstimate: execution.schemaTokenEstimate,
+    configHash: server.configHash,
+    tokenEstimatorVersion: context.tokenEstimatorVersion,
+    probedAt,
   };
 
   if (execution.outcome !== 'ok') {
