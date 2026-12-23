@@ -247,7 +247,7 @@ No adapter, probe, manifest, watch report, or exported trace report writes any o
 
 - prompts, messages, reasoning, agent text, tool names, tool arguments/parameters, tool results, raw JSON-RPC params/results/errors;
 - absolute or relative filesystem paths, transcript paths, cwd, config paths, raw source file contents;
-- commands, argv, child stdout/stderr (except the disclosed transparent `mcp-proxy` stderr passthrough), environment variables, headers, URLs, credentials, or raw external session/turn/tool IDs;
+- commands, argv, child stdout/stderr (except the disclosed transparent `mcp-proxy` passthrough: child stdout as MCP protocol traffic to the proxy's stdout and child stderr to the proxy's stderr), environment variables, headers, URLs, credentials, or raw external session/turn/tool IDs;
 - skill body content, descriptions, or script contents.
 
-Only hashed 12-hex IDs, coarse metrics, counts, fixed enums, booleans, and validated durations leave these commands. The one deliberate exception is `mcp-proxy`, which forwards the child server's stderr byte-for-byte to its own stderr (not into the trace); see [adapters.md](adapters.md).
+Only hashed 12-hex IDs, coarse metrics, counts, fixed enums, booleans, and validated durations leave these commands. The one deliberate exception is `mcp-proxy`: the child server's stdout is transparently forwarded byte-for-byte to the proxy's own stdout as MCP protocol traffic, and the child server's stderr is transparently forwarded byte-for-byte to the proxy's own stderr. Neither stream is written to the trace: the proxy observes parsed stdout JSON-RPC only for coarse lifecycle events, and stderr is not parsed. See [adapters.md](adapters.md).

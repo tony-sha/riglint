@@ -300,7 +300,9 @@ function consumeTripleString(
 ): { value: string; nextLine: number; ok: boolean } {
   const isDouble = delim === '"""';
   let combined = initialRest.slice(3);
+  let trimFirstLineBreak = false;
   if (combined.startsWith('\n')) combined = combined.slice(1);
+  else if (combined === '') trimFirstLineBreak = true;
   let lineIdx = startLine;
 
   const findClose = (s: string, offset: number): number => {
@@ -319,9 +321,15 @@ function consumeTripleString(
   let closeIdx = findClose(combined, 0);
   while (closeIdx === -1 && lineIdx + 1 < lines.length) {
     lineIdx++;
-    const prevLen = combined.length + 1;
-    combined += '\n' + lines[lineIdx];
-    closeIdx = findClose(combined, prevLen);
+    if (trimFirstLineBreak) {
+      combined += lines[lineIdx];
+      trimFirstLineBreak = false;
+      closeIdx = findClose(combined, 0);
+    } else {
+      const prevLen = combined.length + 1;
+      combined += '\n' + lines[lineIdx];
+      closeIdx = findClose(combined, prevLen);
+    }
   }
 
   if (closeIdx === -1) {
@@ -370,7 +378,9 @@ function parseStringArray(rawArray: string): string[] {
         if (inner[i] === '\\') i++;
         i++;
       }
-      items.push(unescapeBasicString(inner.slice(start, i)));
+      let value = inner.slice(start, i);
+      if (value.startsWith('\n')) value = value.slice(1);
+      items.push(unescapeBasicString(value));
       i += 3;
       continue;
     }
@@ -378,7 +388,9 @@ function parseStringArray(rawArray: string): string[] {
       i += 3;
       const start = i;
       while (i < len && !inner.startsWith("'''", i)) i++;
-      items.push(inner.slice(start, i));
+      let value = inner.slice(start, i);
+      if (value.startsWith('\n')) value = value.slice(1);
+      items.push(value);
       i += 3;
       continue;
     }

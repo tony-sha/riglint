@@ -806,6 +806,97 @@ describe('readMcpServerLaunchSpec — config reconstruction', () => {
     expect(spec.cwd).toBe(realpathSync(join(codexHome, 'work')));
   });
 
+  it('trims the first newline in triple-quoted multiline command/args and matches scanner configHash', () => {
+    const dir = freshDir('codex-triple');
+    const codexHome = join(dir, 'codex');
+    mkdirSync(codexHome, { recursive: true });
+    const cfg = join(codexHome, 'config.toml');
+    writeFileSync(
+      cfg,
+      [
+        '[mcp_servers.srv]',
+        'command = """',
+        `${NODE}"""`,
+        'args = [',
+        '  """',
+        `${FIXTURE}""",`,
+        "  '''",
+        `--triple-single''',`,
+        ']',
+        '',
+        '[mcp_servers.srv.env]',
+        'TOML_K = "toml-v"',
+        '',
+        '[mcp_servers.srv-single]',
+        "command = '''",
+        `${NODE}'''`,
+        "args = ['--single-quoted']",
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const env = { ...isoEnv(), CODEX_HOME: codexHome };
+    const ctx = createAdapterContext({ projectDir: dir, env });
+    const { server: rec } = resolveMcpServerForLaunch(ctx.fullInventory, 'srv', {
+      agent: 'codex',
+      scope: 'global',
+    });
+    expect(rec.configHash).toBe(stdioHash(NODE, [FIXTURE, '--triple-single']));
+    const spec = readMcpServerLaunchSpec(ctx.fullInventory, rec, { env });
+    expect(spec.command).toBe(NODE);
+    expect(spec.args).toEqual([FIXTURE, '--triple-single']);
+    expect(spec.env).toEqual({ TOML_K: 'toml-v' });
+
+    const { server: recSingle } = resolveMcpServerForLaunch(ctx.fullInventory, 'srv-single', {
+      agent: 'codex',
+      scope: 'global',
+    });
+    expect(recSingle.configHash).toBe(stdioHash(NODE, ['--single-quoted']));
+    const specSingle = readMcpServerLaunchSpec(ctx.fullInventory, recSingle, { env });
+    expect(specSingle.command).toBe(NODE);
+    expect(specSingle.args).toEqual(['--single-quoted']);
+  });
+
+  it('probes a codex TOML server with triple-quoted multiline command and args', async () => {
+    const dir = freshDir('probe-codex-triple');
+    const codexHome = join(dir, 'codex');
+    mkdirSync(codexHome, { recursive: true });
+    const cfg = join(codexHome, 'config.toml');
+    const { env: fixtureEnvVars } = fixtureEnv(dir);
+    writeFileSync(
+      cfg,
+      [
+        '[mcp_servers.srv]',
+        'command = """',
+        `${NODE}"""`,
+        'args = [',
+        '  """',
+        `${FIXTURE}""",`,
+        "  '''",
+        `--triple-single''',`,
+        ']',
+        '',
+        '[mcp_servers.srv.env]',
+        ...Object.entries(fixtureEnvVars).map(([k, v]) => `${k} = ${JSON.stringify(v)}`),
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const tracePath = join(dir, 'trace.jsonl');
+    const result = await runMcpProbe({
+      projectDir: dir,
+      serverName: 'srv',
+      env: { ...isoEnv(), CODEX_HOME: codexHome },
+      scope: 'global',
+      traceOutPath: tracePath,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.toolCount).toBe(3);
+    const trace = readTraceLines(tracePath);
+    expect(trace[0]?.kind).toBe('session_start');
+    expect(trace.some((e) => e.kind === 'mcp_started' && e.ok === true)).toBe(true);
+  }, 30000);
+
   it('infers and reads claude settings.json under CLAUDE_CONFIG_DIR', () => {
     const cfgDir = freshDir('claude-cfg');
     const cfg = join(cfgDir, 'settings.json');

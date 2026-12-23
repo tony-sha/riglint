@@ -701,7 +701,13 @@ describe('TraceWriter lock protocol', () => {
   it('waits for a fresh guard directory whose owner.json is missing', () => {
     const dir = freshDir('guard-fresh');
     const tracePath = join(dir, 'trace.jsonl');
-    mkdirSync(`${tracePath}.lock.reclaim`, { mode: 0o700 });
+    const guardDir = `${tracePath}.lock.reclaim`;
+    mkdirSync(guardDir, { mode: 0o700 });
+    // Keep the guard deterministically fresh for the whole wait: append() is
+    // synchronous, so under load the directory mtime could otherwise cross the
+    // stale threshold before TRACE_WRITER_LOCK_TIMEOUT is reached.
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(guardDir, future, future);
     const writer = makeWriter(tracePath, { lockTimeoutMs: 1000, staleLockMs: 1000 });
     const started = Date.now();
     expectWriterError(
@@ -711,7 +717,7 @@ describe('TraceWriter lock protocol', () => {
     const elapsed = Date.now() - started;
     expect(elapsed).toBeGreaterThanOrEqual(800);
     expect(elapsed).toBeLessThan(5000);
-    expect(lstatSync(`${tracePath}.lock.reclaim`).isDirectory()).toBe(true);
+    expect(lstatSync(guardDir).isDirectory()).toBe(true);
     expect(existsSync(tracePath)).toBe(false);
   });
 

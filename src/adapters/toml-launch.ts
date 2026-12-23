@@ -276,17 +276,33 @@ function gatherValue(
   return { text, nextLine: lineIdx + 1 };
 }
 
+function stripLeadingNewline(value: string): string {
+  return value.startsWith('\n') ? value.slice(1) : value;
+}
+
+function findTripleClose(text: string, start: number, delim: '"""' | "'''"): number {
+  const isDouble = delim === '"""';
+  for (let i = start; i < text.length; i++) {
+    if (isDouble && text[i] === '\\') {
+      i++;
+      continue;
+    }
+    if (text.startsWith(delim, i)) return i;
+  }
+  return -1;
+}
+
 function parseStringValue(text: string): string | null {
   const t = text.trim();
   if (t.startsWith('"""')) {
-    const close = t.indexOf('"""', 3);
+    const close = findTripleClose(t, 3, '"""');
     if (close === -1) return null;
-    return unescapeBasicString(t.slice(3, close));
+    return unescapeBasicString(stripLeadingNewline(t.slice(3, close)));
   }
   if (t.startsWith("'''")) {
-    const close = t.indexOf("'''", 3);
+    const close = findTripleClose(t, 3, "'''");
     if (close === -1) return null;
-    return t.slice(3, close);
+    return stripLeadingNewline(t.slice(3, close));
   }
   if (t.startsWith('"')) {
     // Find the closing quote, honoring escapes; ignore trailing comment.
@@ -365,7 +381,7 @@ function parseStringArray(text: string): string[] {
         if (inner[i] === '\\') i++;
         i++;
       }
-      items.push(unescapeBasicString(inner.slice(start, i)));
+      items.push(unescapeBasicString(stripLeadingNewline(inner.slice(start, i))));
       i += 3;
       continue;
     }
@@ -373,7 +389,7 @@ function parseStringArray(text: string): string[] {
       i += 3;
       const start = i;
       while (i < len && !inner.startsWith("'''", i)) i++;
-      items.push(inner.slice(start, i));
+      items.push(stripLeadingNewline(inner.slice(start, i)));
       i += 3;
       continue;
     }
