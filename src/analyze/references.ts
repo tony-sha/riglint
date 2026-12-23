@@ -118,21 +118,82 @@ function buildExistingPathSet(paths: readonly string[]): Set<string> {
   return set;
 }
 
-function looksLikeBareRelativePath(token: string): boolean {
+/**
+ * A token whose basename is nothing but a known extension (e.g. ".js",
+ * ".ts", ".json") has an empty stem and is an extension mention, not a path.
+ * Ruling B (2026-12-24): such tokens are ignored outright.
+ */
+function isExtensionOnlyToken(rawTarget: string): boolean {
+  const trimmed = rawTarget.trim();
+  const slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  const base = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+  return /^\.[A-Za-z0-9]+$/.test(base) && PATH_EXT_RE.test(base);
+}
+
+/**
+ * Markdown link targets are only treated as project paths when they have
+ * path shape: a slash, a known file extension, or a ./ / ../ prefix.
+ * Bare tokens such as the placeholder literal "URL" are not paths.
+ */
+function looksLikeMarkdownPathTarget(rawTarget: string): boolean {
+  const trimmed = rawTarget.trim();
+  if (!trimmed || trimmed.length > 160) return false;
+  if (/\s/.test(trimmed)) return false;
+  const decoded = safeDecodeUri(stripQueryAndAnchor(trimmed));
+  if (isExtensionOnlyToken(decoded)) return false;
+  if (decoded.startsWith('./') || decoded.startsWith('../')) return true;
+  if (decoded.includes('/')) return true;
+  if (PATH_EXT_RE.test(stripTrailingSlash(decoded))) return true;
+  return false;
+}
+
+/**
+ * Bare inline code is only treated as a relative path when it is explicitly
+ * dot-prefixed (./ or ../) or carries a known file extension. Generic
+ * directory names without a ./ prefix (`tests/`, `__tests__/`) are not
+ * treated as repository-root paths. Extension-only tokens (`.js`) are ignored.
+ */
+function looksLikeInlinePathToken(token: string): boolean {
   const trimmed = token.trim();
   if (!trimmed || trimmed.length > 160) return false;
   if (/\s/.test(trimmed)) return false;
   if (CMD_PREFIX_RE.test(trimmed)) return false;
   if (/[=:|"'()`]/.test(trimmed)) return false;
-  if (!trimmed.includes('/')) return false;
   if (isPlaceholderOrNonPath(trimmed)) return false;
-
-  const clean = stripTrailingSlash(trimmed);
-  if (!clean) return false;
-  if (trimmed.startsWith('./') || trimmed.endsWith('/') || PATH_EXT_RE.test(clean)) {
-    return true;
-  }
+  if (isExtensionOnlyToken(trimmed)) return false;
+  if (trimmed.startsWith('./') || trimmed.startsWith('../')) return true;
+  if (PATH_EXT_RE.test(stripTrailingSlash(trimmed))) return true;
   return false;
+}
+
+/**
+ * A bare basename token has no directory component and no ./ / ../ prefix.
+ * Ruling B allows a complete-index basename hit to clear such tokens.
+ */
+function isBareBasenameToken(rawTarget: string): boolean {
+  const trimmed = stripTrailingSlash(rawTarget.trim());
+  if (!trimmed) return false;
+  if (trimmed.startsWith('./') || trimmed.startsWith('../')) return false;
+  return !trimmed.includes('/');
+}
+
+function posixDirname(p: string): string {
+  const idx = p.lastIndexOf('/');
+  return idx <= 0 ? '' : p.slice(0, idx);
+}
+
+/** Directories from the file's own directory up to the project root (root = ''). */
+function ancestorDirs(relDir: string): string[] {
+  const dirs: string[] = [];
+  let dir = relDir;
+  for (;;) {
+    dirs.push(dir);
+    const idx = dir.lastIndexOf('/');
+    if (idx < 0) break;
+    dir = dir.slice(0, idx);
+  }
+  if (dirs[dirs.length - 1] !== '') dirs.push('');
+  return dirs;
 }
 
 function resolveRefTarget(
@@ -203,8 +264,48 @@ export function analyzeReferences(inventory: RigInventory, localeArg?: ReportLoc
   const seenScripts = new Set<string>();
 
   const projectExisting = buildExistingPathSet(inventory.existingRelPaths);
+  // Basename index for ruling-B bare-basename fallback. It is only consulted
+  // for bare extension tokens in the non-truncated inline loop (the inline
+  // loop itself is skipped entirely when scanTruncated is true).
+  const projectBasenames = new Set<string>();
+  for (const rawPath of inventory.existingRelPaths) {
+    const norm = stripTrailingSlash(normalizePosix(rawPath));
+    if (!norm) continue;
+    const slashIdx = norm.lastIndexOf('/');
+    projectBasenames.add(slashIdx >= 0 ? norm.slice(slashIdx + 1) : norm);
+  }
   const ignoredPrefixes = inventory.ignoredDirPrefixes;
-  const scriptSet = new Set(inventory.packageScripts);
+  const rootScriptSet = new Set(inventory.packageScripts);
+  const pkgScopeByDir = new Map<string, Set<string>>();
+  if (Array.isArray(inventory.packageJsonScripts)) {
+    for (const entry of inventory.packageJsonScripts) {
+      pkgScopeByDir.set(entry.dir, new Set(entry.scripts));
+    }
+  }
+  const hasPerDirPkgData = Array.isArray(inventory.packageJsonScripts);
+
+  /**
+   * Resolve the script set applicable to a referencing file at relDir.
+   * New inventories carry per-directory package.json entries: walk from the
+   * file's own directory upward to the root and use the nearest confirmed
+   * package.json. Under a truncated scan, a missing nearer entry means the
+   * applicable package.json cannot be confirmed -> null (caller skips).
+   * Inventories without the per-dir field keep the legacy root-only behavior.
+   */
+  const resolveScriptSet = (relDir: string): Set<string> | null => {
+    if (!hasPerDirPkgData) {
+      return inventory.hasPackageJson ? rootScriptSet : null;
+    }
+    for (const dir of ancestorDirs(relDir)) {
+      const confirmed = pkgScopeByDir.get(dir);
+      if (confirmed) return confirmed;
+      if (inventory.scanTruncated) return null;
+      const pkgRel = dir ? `${dir}/package.json` : 'package.json';
+      if (projectExisting.has(pkgRel)) return null; // indexed but unparseable
+    }
+    return null;
+  };
+
   const metaRef = RULE_METADATA['RL-REF-01'];
   const i18nRef = getRuleI18n('RL-REF-01', locale);
   const metaScript = RULE_METADATA['RL-REF-02'];
@@ -267,40 +368,57 @@ export function analyzeReferences(inventory: RigInventory, localeArg?: ReportLoc
     if (file.scope === 'global' || !file.content) continue;
     const scanned = scanMarkdown(file.content);
 
-    // RL-REF-01: markdown links
-    for (const link of scanned.links) {
-      if (isPlaceholderOrNonPath(link.target)) continue;
-      const check = resolveRefTarget(link.target, file.relDir, projectExisting, ignoredPrefixes, true);
-      if (check.dead) {
-        recordDeadRef(file.path, link.line, link.target, check.resolved);
+    // RL-REF-01: markdown links. When the project index is truncated, link
+    // existence cannot be reliably established, so all index-dependent link
+    // checks are suppressed (see v0.2.1 precision design).
+    if (!inventory.scanTruncated) {
+      for (const link of scanned.links) {
+        if (isPlaceholderOrNonPath(link.target)) continue;
+        if (!looksLikeMarkdownPathTarget(link.target)) continue;
+        const check = resolveRefTarget(link.target, file.relDir, projectExisting, ignoredPrefixes, true);
+        if (check.dead) {
+          recordDeadRef(file.path, link.line, link.target, check.resolved);
+        }
       }
     }
 
     // RL-REF-01: bare inline code path tokens (suppressed if scanTruncated === true)
     if (!inventory.scanTruncated) {
       for (const inline of scanned.inlineCode) {
-        if (!looksLikeBareRelativePath(inline.code)) continue;
+        if (!looksLikeInlinePathToken(inline.code)) continue;
         const check = resolveRefTarget(inline.code, file.relDir, projectExisting, ignoredPrefixes, true);
         if (check.dead) {
+          // Ruling B: a bare extension-bearing basename that exists anywhere in
+          // the complete project index is a context-relative/prose mention
+          // (e.g. a root AGENTS.md naming `pyproject.toml` that lives in a
+          // server subpackage), not a dead root path. Slash-bearing targets
+          // keep exact file-dir + root resolution and never use this fallback.
+          const decodedToken = safeDecodeUri(stripQueryAndAnchor(inline.code.trim()));
+          if (isBareBasenameToken(decodedToken)) {
+            const bareNorm = stripTrailingSlash(normalizePosix(decodedToken));
+            if (projectBasenames.has(bareNorm)) continue;
+          }
           recordDeadRef(file.path, inline.line, inline.code, check.resolved);
         }
       }
     }
 
-    // RL-REF-02: missing package.json scripts
-    if (inventory.hasPackageJson) {
+    // RL-REF-02: missing package.json scripts, resolved against the nearest
+    // package.json ancestor of the referencing file.
+    const fileScriptSet = resolveScriptSet(file.relDir);
+    if (fileScriptSet) {
       for (const block of scanned.codeBlocks) {
         if (!block.isShell) continue;
         const lines = block.content.split('\n');
         for (let i = 0; i < lines.length; i++) {
-          const missing = extractMissingScriptsFromLine(lines[i], scriptSet);
+          const missing = extractMissingScriptsFromLine(lines[i], fileScriptSet);
           for (const m of missing) {
             recordMissingScript(file.path, block.startLine + 1 + i, m.cmd, m.script);
           }
         }
       }
       for (const inline of scanned.inlineCode) {
-        const missing = extractMissingScriptsFromLine(inline.code, scriptSet);
+        const missing = extractMissingScriptsFromLine(inline.code, fileScriptSet);
         for (const m of missing) {
           recordMissingScript(file.path, inline.line, m.cmd, m.script);
         }
@@ -324,33 +442,41 @@ export function analyzeReferences(inventory: RigInventory, localeArg?: ReportLoc
 
     for (const link of scanned.links) {
       if (isPlaceholderOrNonPath(link.target)) continue;
+      // Non-path tokens such as the literal "[identifier](URL)" are not refs.
+      if (!looksLikeMarkdownPathTarget(link.target)) continue;
       // Only check skill-internal links (ignore links escaping with ..)
       const decoded = safeDecodeUri(stripQueryAndAnchor(link.target.trim()));
       const norm = stripTrailingSlash(normalizePosix(decoded));
       if (!norm || norm === '..') continue;
       if (isIgnoredByPrefix(norm, ignoredPrefixes) || isIgnoredArtifactPath(norm)) continue;
       if (!bundleSet.has(norm)) {
-        // For project skills, fall back to checking projectExisting before flagging dead
+        // For project skills, fall back to checking projectExisting before flagging dead.
+        // A positive index hit is reliable even when the scan was truncated.
         if (skill.scope === 'project' && projectExisting.has(norm)) continue;
+        // Bundle completeness is independent of the truncated project index, so
+        // bundle-missing links are still reported when scanTruncated is true.
         recordDeadRef(skill.path, link.line, link.target, norm);
       }
     }
 
-    if (inventory.hasPackageJson && skill.scope === 'project') {
-      for (const block of scanned.codeBlocks) {
-        if (!block.isShell) continue;
-        const lines = block.content.split('\n');
-        for (let i = 0; i < lines.length; i++) {
-          const missing = extractMissingScriptsFromLine(lines[i], scriptSet);
-          for (const m of missing) {
-            recordMissingScript(skill.path, block.startLine + 1 + i, m.cmd, m.script);
+    if (skill.scope === 'project') {
+      const skillScriptSet = resolveScriptSet(posixDirname(skill.path));
+      if (skillScriptSet) {
+        for (const block of scanned.codeBlocks) {
+          if (!block.isShell) continue;
+          const lines = block.content.split('\n');
+          for (let i = 0; i < lines.length; i++) {
+            const missing = extractMissingScriptsFromLine(lines[i], skillScriptSet);
+            for (const m of missing) {
+              recordMissingScript(skill.path, block.startLine + 1 + i, m.cmd, m.script);
+            }
           }
         }
-      }
-      for (const inline of scanned.inlineCode) {
-        const missing = extractMissingScriptsFromLine(inline.code, scriptSet);
-        for (const m of missing) {
-          recordMissingScript(skill.path, inline.line, m.cmd, m.script);
+        for (const inline of scanned.inlineCode) {
+          const missing = extractMissingScriptsFromLine(inline.code, skillScriptSet);
+          for (const m of missing) {
+            recordMissingScript(skill.path, inline.line, m.cmd, m.script);
+          }
         }
       }
     }

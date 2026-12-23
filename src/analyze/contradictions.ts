@@ -100,6 +100,151 @@ function detectPolarity(clause: string): 'require' | 'forbid' | null {
   return null;
 }
 
+// --- Negation-scope-aware tool attribution (RL-CON-01 precision) ---
+// A negation only governs the object it dominates. "Do not run bun run build"
+// bans a *specific script* and must not generalize to forbid(bun); only a
+// direct ban of the tool itself ("never use npm", "禁止使用 yarn") emits
+// forbid(tool). When the governing scope is unclear we prefer not to report.
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+interface ToolHit {
+  tool: string;
+  end: number;
+}
+
+function findToolHits(text: string, tools: readonly string[]): ToolHit[] {
+  const hits: ToolHit[] = [];
+  for (const tool of tools) {
+    const re = new RegExp(
+      `(?<![A-Za-z0-9._-])${escapeRegExp(tool)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`,
+      'gi',
+    );
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      hits.push({ tool, end: m.index + m[0].length });
+    }
+  }
+  return hits;
+}
+
+// A tool mention expanded into a concrete subcommand/script invocation, e.g.
+// "bun run build", "npm exec vitest", "pnpm dlx tsc", "npm ci", "npm i".
+// Such a mention names a command rather than the tool itself, so a negation
+// over it is script-scoped. The short aliases "ci" and "i" are common npm
+// install-style invocations and must be recognised too.
+const SPECIFIC_COMMAND_TAIL_RE =
+  /^\s+(?:run|exec|x|dlx|test|t|start|dev|build|add|install|i|ci|rebuild|dedupe|prune|restart|stop|rm|unlink|up|remove|uninstall|update|upgrade|publish|pack|create|init|link|why|list|ls|outdated|audit|cache|version|view|info|config|login|logout|whoami|search|doctor|fund|docs|edit|prefix|root|bin|explore)\b/i;
+
+function hasSpecificCommandTail(text: string, toolEnd: number): boolean {
+  return SPECIFIC_COMMAND_TAIL_RE.test(text.slice(toolEnd));
+}
+
+// Tools with at least one bare (non-command) occurrence in the span.
+function bareToolsInSpan(span: string, tools: readonly string[]): string[] {
+  const bare = new Set<string>();
+  for (const hit of findToolHits(span, tools)) {
+    if (!hasSpecificCommandTail(span, hit.end)) bare.add(hit.tool);
+  }
+  return [...bare];
+}
+
+// Tight English frame: a negation word immediately followed (modulo a short
+// adverb) by a tool-use verb. The adjacency is deliberate: "Never edit or
+// sync ... — run bun ..." must not bridge "Never" across other verbs to bun.
+const EN_DIRECT_BAN_FRAME_RE =
+  /\b(?:never|do\s+not|don['’]?t|must\s+not|should\s+not|would\s+not|will\s+not|cannot|can\s+not|avoid|prohibit(?:ed|s)?|forbid(?:s|den)?|banned?|no\s+longer|stop)\b(?:\s+(?:always|ever|directly|explicitly|locally|globally|also))?\s+(?:use|using|run|running|invoke|invoking|execute|executing|install|installing|rely\s+on|depend(?:ing)?\s+on|choose|choosing|pick|picking|adopt|adopting|switch\s+to|stick\s+with)\b/gi;
+
+// Strong English ban verbs that may bind the tool directly with no use verb
+// ("Ban npm.", "Forbid npm.", "Prohibit npm.", "Banned npm.",
+// "Avoid npm at all costs.", "Ban using npm" is covered via the region after
+// the verb). Deliberately excludes the broad negators "never" / "do not" /
+// "don't": those stay frame-governed so "Never edit X" or "Do not apply Y"
+// cannot bridge across unrelated verbs to a package manager.
+const EN_DIRECT_BAN_NO_VERB_RE =
+  /\b(?:avoid(?:s|ed)?|ban(?:s|ned)?|forbid(?:s|den)?|prohibit(?:s|ed)?)\b/gi;
+
+// The object region after a ban verb ends at a subordinate/new predicate or
+// punctuation, so a later positive clause cannot be pulled into the ban.
+// "instead of"/"rather than" mark the preferred alternative: only the tool
+// before the marker is banned ("Ban yarn instead of npm" bans yarn, not npm).
+const BAN_OBJECT_REGION_STOP_RE =
+  /\s+(?:unless|because|since|although|though|but|however|if|when|whenever|while|whereas|therefore|thus|after|before|instead\s+of|rather\s+than)\b|and\s+(?:always|must|prefer|strictly|only|use|using|run|running|install|choose|choosing|stick|switch|adopt)\b|[;:—–()[\]{}]/i;
+
+// Chinese contrast boundary: "禁止使用 yarn 而不是 npm" bans only yarn; the
+// tool after 而不是/而非 is the preferred alternative and must be excluded.
+const ZH_CONTRAST_STOP_RE = /而不是|而非|而不用|而不要|而不是用/;
+
+const ZH_DIRECT_BAN_FRAME_RE =
+  /(?:禁止|严禁|不要|切勿|请勿|不得|不允许|不许|避免)\s*(?:使用|用|运行|跑|执行|安装|选择|采用|依赖)/g;
+
+// Strong Chinese negators may also bind the tool directly with no use verb
+// ("禁止 yarn"). We deliberately omit the weaker/ambiguous "避免/不要" here.
+const ZH_DIRECT_BAN_NO_VERB_RE = /(?:禁止|严禁|切勿|请勿|不得|不允许|不许)\s*/g;
+
+function directBannedTools(clause: string, tools: readonly string[]): string[] {
+  const banned = new Set<string>();
+
+  EN_DIRECT_BAN_FRAME_RE.lastIndex = 0;
+  let frame: RegExpExecArray | null;
+  while ((frame = EN_DIRECT_BAN_FRAME_RE.exec(clause)) !== null) {
+    const regionStart = frame.index + frame[0].length;
+    let regionEnd = clause.length;
+    const stop = BAN_OBJECT_REGION_STOP_RE.exec(clause.slice(regionStart));
+    if (stop) regionEnd = regionStart + stop.index;
+    const region = clause.slice(regionStart, regionEnd);
+    for (const hit of findToolHits(region, tools)) {
+      if (hasSpecificCommandTail(region, hit.end)) continue;
+      banned.add(hit.tool);
+    }
+  }
+
+  EN_DIRECT_BAN_NO_VERB_RE.lastIndex = 0;
+  let noVerb: RegExpExecArray | null;
+  while ((noVerb = EN_DIRECT_BAN_NO_VERB_RE.exec(clause)) !== null) {
+    const regionStart = noVerb.index + noVerb[0].length;
+    let regionEnd = clause.length;
+    const stop = BAN_OBJECT_REGION_STOP_RE.exec(clause.slice(regionStart));
+    if (stop) regionEnd = regionStart + stop.index;
+    const region = clause.slice(regionStart, regionEnd);
+    for (const hit of findToolHits(region, tools)) {
+      if (hasSpecificCommandTail(region, hit.end)) continue;
+      banned.add(hit.tool);
+    }
+  }
+
+  ZH_DIRECT_BAN_FRAME_RE.lastIndex = 0;
+  let zhFrame: RegExpExecArray | null;
+  while ((zhFrame = ZH_DIRECT_BAN_FRAME_RE.exec(clause)) !== null) {
+    const regionStart = zhFrame.index + zhFrame[0].length;
+    let regionEnd = clause.length;
+    const contrast = ZH_CONTRAST_STOP_RE.exec(clause.slice(regionStart));
+    if (contrast) regionEnd = regionStart + contrast.index;
+    const region = clause.slice(regionStart, regionEnd);
+    for (const hit of findToolHits(region, tools)) {
+      if (hasSpecificCommandTail(region, hit.end)) continue;
+      banned.add(hit.tool);
+    }
+  }
+
+  // "禁止 yarn" style: negator directly adjacent to the tool token.
+  for (const tool of tools) {
+    ZH_DIRECT_BAN_NO_VERB_RE.lastIndex = 0;
+    let neg: RegExpExecArray | null;
+    while ((neg = ZH_DIRECT_BAN_NO_VERB_RE.exec(clause)) !== null) {
+      const afterNeg = neg.index + neg[0].length;
+      if (clause.slice(afterNeg).startsWith(tool)) {
+        const toolEnd = afterNeg + tool.length;
+        if (!hasSpecificCommandTail(clause, toolEnd)) banned.add(tool);
+      }
+    }
+  }
+
+  return [...banned];
+}
+
 function extractDirectivesFromClause(
   rawClause: string,
   file: InstructionFile,
@@ -113,57 +258,72 @@ function extractDirectivesFromClause(
   // 1. pkg-manager (exclude npx / npm publish / npm view / filenames like pnpm-lock.yaml or .npmrc)
   const pkgClause = clause.replace(PKG_EXCLUDE_CMDS_RE, ' ');
   const pkgPolarity = detectPolarity(pkgClause);
-  if (pkgPolarity) {
-    // Only split inline negation ("use pnpm not npm" / "use pnpm instead of npm") when polarity === 'require'
-    const negSplit =
-      pkgPolarity === 'require'
-        ? /\b(?:instead\s+of|rather\s+than|not)\b/i.exec(pkgClause)
-        : null;
+  const pkgManagers: readonly string[] = ['pnpm', 'npm', 'yarn', 'bun'];
+  if (pkgPolarity === 'forbid') {
+    // Only direct tool bans qualify; a negated specific script command does not
+    // generalize to the package manager itself.
+    for (const pm of directBannedTools(pkgClause, pkgManagers)) {
+      out.push({ domain: 'pkg-manager', polarity: 'forbid', value: pm, file, line, snippet });
+    }
+  } else if (pkgPolarity === 'require') {
+    // Only split inline negation ("use pnpm not npm" / "use pnpm instead of npm").
+    const negSplit = /\b(?:instead\s+of|rather\s+than|not)\b/i.exec(pkgClause);
     const posPart = negSplit ? pkgClause.slice(0, negSplit.index) : pkgClause;
     const negPart = negSplit ? pkgClause.slice(negSplit.index + negSplit[0].length) : '';
-    const pkgManagers: readonly string[] = ['pnpm', 'npm', 'yarn', 'bun'];
     for (const pm of pkgManagers) {
       if (hasWordToken(posPart, pm)) {
-        out.push({ domain: 'pkg-manager', polarity: pkgPolarity, value: pm, file, line, snippet });
+        out.push({ domain: 'pkg-manager', polarity: 'require', value: pm, file, line, snippet });
       }
-      if (negPart && hasWordToken(negPart, pm) && pkgPolarity === 'require') {
+    }
+    // Inline-contrasted tools are banned only when the negated object is the
+    // bare tool; "not bun run build" is a script-scoped negation, not forbid(bun).
+    if (negPart) {
+      for (const pm of bareToolsInSpan(negPart, pkgManagers)) {
         out.push({ domain: 'pkg-manager', polarity: 'forbid', value: pm, file, line, snippet });
       }
     }
   }
 
   // 2. js-test-runner (strictly separate from Python test runners)
+  const jsRunners: readonly string[] = ['vitest', 'jest', 'mocha'];
   const jsPolarity = detectPolarity(clause);
-  if (jsPolarity) {
-    const negSplit =
-      jsPolarity === 'require'
-        ? /\b(?:instead\s+of|rather\s+than|not)\b/i.exec(clause)
-        : null;
+  if (jsPolarity === 'forbid') {
+    for (const runner of directBannedTools(clause, jsRunners)) {
+      out.push({ domain: 'js-test-runner', polarity: 'forbid', value: runner, file, line, snippet });
+    }
+  } else if (jsPolarity === 'require') {
+    const negSplit = /\b(?:instead\s+of|rather\s+than|not)\b/i.exec(clause);
     const posPart = negSplit ? clause.slice(0, negSplit.index) : clause;
     const negPart = negSplit ? clause.slice(negSplit.index + negSplit[0].length) : '';
-    for (const runner of ['vitest', 'jest', 'mocha'] as const) {
+    for (const runner of jsRunners) {
       if (hasWordToken(posPart, runner)) {
-        out.push({ domain: 'js-test-runner', polarity: jsPolarity, value: runner, file, line, snippet });
+        out.push({ domain: 'js-test-runner', polarity: 'require', value: runner, file, line, snippet });
       }
-      if (negPart && hasWordToken(negPart, runner) && jsPolarity === 'require') {
+    }
+    if (negPart) {
+      for (const runner of bareToolsInSpan(negPart, jsRunners)) {
         out.push({ domain: 'js-test-runner', polarity: 'forbid', value: runner, file, line, snippet });
       }
     }
   }
 
   // 3. py-test-runner
-  if (jsPolarity) {
-    const negSplit =
-      jsPolarity === 'require'
-        ? /\b(?:instead\s+of|rather\s+than|not)\b/i.exec(clause)
-        : null;
+  const pyRunners: readonly string[] = ['pytest', 'unittest'];
+  if (jsPolarity === 'forbid') {
+    for (const runner of directBannedTools(clause, pyRunners)) {
+      out.push({ domain: 'py-test-runner', polarity: 'forbid', value: runner, file, line, snippet });
+    }
+  } else if (jsPolarity === 'require') {
+    const negSplit = /\b(?:instead\s+of|rather\s+than|not)\b/i.exec(clause);
     const posPart = negSplit ? clause.slice(0, negSplit.index) : clause;
     const negPart = negSplit ? clause.slice(negSplit.index + negSplit[0].length) : '';
-    for (const runner of ['pytest', 'unittest'] as const) {
+    for (const runner of pyRunners) {
       if (hasWordToken(posPart, runner)) {
-        out.push({ domain: 'py-test-runner', polarity: jsPolarity, value: runner, file, line, snippet });
+        out.push({ domain: 'py-test-runner', polarity: 'require', value: runner, file, line, snippet });
       }
-      if (negPart && hasWordToken(negPart, runner) && jsPolarity === 'require') {
+    }
+    if (negPart) {
+      for (const runner of bareToolsInSpan(negPart, pyRunners)) {
         out.push({ domain: 'py-test-runner', polarity: 'forbid', value: runner, file, line, snippet });
       }
     }

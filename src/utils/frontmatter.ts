@@ -466,6 +466,75 @@ function consumeBlockScalar(
   return { value: result, nextIndex: i, valid };
 }
 
+/**
+ * Consume a legal YAML multi-line *plain* scalar continuation.
+ *
+ * Plain scalars may start on the same line as their key (`description: inline`)
+ * or on the following lines (`description:` with deeper-indented prose).
+ * Continuation lines must be indented strictly beyond the key's mapping indent.
+ * Folding follows YAML rules: adjacent non-empty lines join with a single space;
+ * each blank line contributes a newline (so two blank lines yield `\n\n`).
+ *
+ * A continuation line that itself carries a mapping colon (`key: value`) is not
+ * legal inside a plain scalar (Psych: "mapping values are not allowed in this
+ * context"), so the result is flagged invalid while indexing stays consistent.
+ */
+function consumePlainScalarContinuation(
+  fmLines: string[],
+  startIndex: number,
+  parentIndent: number,
+  initialValue: string,
+): { value: string; nextIndex: number; valid: boolean; hasContent: boolean } {
+  const collected: string[] = [];
+  let i = startIndex;
+  let valid = true;
+  let hasContent = false;
+
+  while (i < fmLines.length) {
+    const line = fmLines[i];
+    if (isBlankLine(line)) {
+      collected.push('');
+      i++;
+      continue;
+    }
+    if (isCommentLine(line)) {
+      i++;
+      continue;
+    }
+    const leading = leadingIndent(line);
+    if (leading.hasTab) {
+      // Tabs are illegal indentation in YAML.
+      valid = false;
+      i++;
+      continue;
+    }
+    if (leading.indent <= parentIndent) break;
+
+    const content = line.slice(leading.indent).trim();
+    if (splitKeyValue(content)) {
+      valid = false;
+    }
+    collected.push(content);
+    hasContent = true;
+    i++;
+  }
+
+  while (collected.length > 0 && collected[collected.length - 1] === '') {
+    collected.pop();
+  }
+  // With no inline text, blank lines before the first content line are ignored
+  // (YAML does not emit a leading newline for an empty-valued key).
+  if (initialValue === '') {
+    while (collected.length > 0 && collected[0] === '') {
+      collected.shift();
+    }
+  }
+
+  const lines = initialValue ? [initialValue, ...collected] : collected;
+  const value = lines.length > 0 ? foldBlockLines(lines) : initialValue;
+  return { value, nextIndex: i, valid, hasContent };
+}
+
 interface ValueParseResult<T> {
   value: T;
   nextIndex: number;
@@ -657,7 +726,34 @@ function parseMappingEntry(
   }
 
   const scalar = parseScalar(kv.rest);
-  return { key, value: scalar.value, nextIndex: childStartIndex, valid: scalar.valid };
+  if (!scalar.valid) {
+    return { key, value: scalar.value, nextIndex: childStartIndex, valid: false };
+  }
+
+  // Quoted scalars and flow/block indicators cannot gain plain-scalar
+  // continuation lines; only an unquoted inline plain scalar may fold.
+  const isQuoted = rawVal.startsWith('"') || rawVal.startsWith("'");
+  if (isQuoted || childStartIndex >= fmLines.length) {
+    return { key, value: scalar.value, nextIndex: childStartIndex, valid: true };
+  }
+
+  const continuation = consumePlainScalarContinuation(
+    fmLines,
+    childStartIndex,
+    parentIndent,
+    String(scalar.value),
+  );
+  // No deeper-indented content: preserve the original scalar type and the prior
+  // nextIndex so the parent mapping keeps processing the next sibling.
+  if (!continuation.hasContent) {
+    return { key, value: scalar.value, nextIndex: childStartIndex, valid: scalar.valid };
+  }
+  return {
+    key,
+    value: continuation.value,
+    nextIndex: continuation.nextIndex,
+    valid: continuation.valid,
+  };
 }
 
 function parseBlockMapping(
@@ -755,6 +851,14 @@ function parseBlockValue(
     if (isSequence) {
       const seq = parseBlockSequence(fmLines, j, leading.indent);
       return { value: seq.value, nextIndex: seq.nextIndex, valid: seq.valid };
+    }
+    // A deeper-indented first line that is not a mapping entry is the start of
+    // a legal multi-line plain scalar (e.g. a wrapped `description:`). Quoted
+    // and flow/block-indicator lines keep the previous mapping-based handling.
+    const startsScalarIndicator = /^["'[{|>]/.test(trimmed);
+    if (!splitKeyValue(trimmed) && !startsScalarIndicator) {
+      const scalar = consumePlainScalarContinuation(fmLines, j, parentIndent, '');
+      return { value: scalar.value, nextIndex: scalar.nextIndex, valid: scalar.valid };
     }
     const map = parseBlockMapping(fmLines, j, leading.indent);
     return { value: map.value, nextIndex: map.nextIndex, valid: map.valid };

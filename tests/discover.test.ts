@@ -463,6 +463,59 @@ describe('scanRig multi-agent discovery', () => {
     expect(manyInv.existingRelPaths.length).toBeLessThanOrEqual(MAX_PROJECT_FILES);
   }, 20000);
 
+  it('collects script keys from every walked package.json for nearest-ancestor resolution', () => {
+    const fakeHome = makeTempDir('riglint-home-pkgs-');
+    const proj = makeTempDir('riglint-pkgs-');
+    writeFile(proj, 'package.json', JSON.stringify({ name: 'root', scripts: { build: 'tsc', test: 'vitest' } }));
+    writeFile(
+      proj,
+      'src/pkg/package.json',
+      JSON.stringify({ name: 'sub', scripts: { 'start:stdio': 'node s.js', 'start:sse': 'node sse.js' } }),
+    );
+    writeFile(proj, 'src/pkg/AGENTS.md', '# Sub package\n');
+    writeFile(proj, 'src/no-scripts/package.json', JSON.stringify({ name: 'empty' }));
+    writeFile(proj, 'src/broken/package.json', '{ not valid json');
+
+    const inv = scanRig({ projectRoot: proj, includeGlobal: false, homeDir: fakeHome });
+    expect(inv.scanTruncated).toBe(false);
+    expect(inv.hasPackageJson).toBe(true);
+    expect(inv.packageScripts).toEqual(['build', 'test']);
+    expect(inv.packageJsonScripts).toEqual([
+      { dir: '', scripts: ['build', 'test'] },
+      { dir: 'src/no-scripts', scripts: [] },
+      { dir: 'src/pkg', scripts: ['start:sse', 'start:stdio'] },
+    ]);
+  });
+
+  it('does not collect package.json scripts beyond the truncation cap', () => {
+    const fakeHome = makeTempDir('riglint-home-pkgcap-');
+    const proj = makeTempDir('riglint-pkgcap-');
+    writeFile(proj, 'package.json', JSON.stringify({ scripts: { build: 'tsc' } }));
+    for (let i = 0; i < MAX_PROJECT_FILES + 5; i++) {
+      writeFile(proj, `f-${String(i).padStart(4, '0')}.txt`, 'x');
+    }
+    // This sub-package.json sorts after every f-*.txt entry (code-unit order),
+    // so the walk reaches it only after the file cap has already tripped.
+    // The distinct script key makes an accidental collection easy to detect.
+    writeFile(
+      proj,
+      'zzz-beyond-cap/package.json',
+      JSON.stringify({ name: 'beyond-cap', scripts: { 'beyond-cap-task': 'node beyond.js' } }),
+    );
+    const inv = scanRig({ projectRoot: proj, includeGlobal: false, homeDir: fakeHome });
+    expect(inv.scanTruncated).toBe(true);
+    // Root package.json is read independently and still present.
+    expect(inv.packageJsonScripts?.some((e) => e.dir === '')).toBe(true);
+    expect(inv.packageJsonScripts?.find((e) => e.dir === '')?.scripts).toEqual(['build']);
+    // The out-of-cap sub-package.json must not be collected...
+    expect(inv.packageJsonScripts?.some((e) => e.dir === 'zzz-beyond-cap')).toBe(false);
+    expect(
+      inv.packageJsonScripts?.some((e) => e.scripts.includes('beyond-cap-task')),
+    ).toBe(false);
+    // ...and neither must its path enter the complete-ish relative path index.
+    expect(inv.existingRelPaths).not.toContain('zzz-beyond-cap/package.json');
+  }, 20000);
+
   it('does not let nested dependency or build artifacts consume project scan caps', () => {
     const fakeHome = makeTempDir('riglint-home-nested-ignore-');
     const proj = makeTempDir('riglint-nested-ignore-');

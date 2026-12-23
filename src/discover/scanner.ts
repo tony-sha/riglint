@@ -204,6 +204,7 @@ interface ScanContext {
   scanTruncated: boolean;
   hasPackageJson: boolean;
   packageScripts: string[];
+  packageJsonScripts: Map<string, string[]>;
   skippedSymlinkEscapes: number;
   skippedTooLarge: Set<string>;
 }
@@ -631,6 +632,44 @@ function scanSkillsRoot(
   visit(rootAbs, rootViaSymlink, 0);
 }
 
+/**
+ * Parse package.json text into sorted script keys.
+ * Returns null when the text is malformed or not a JSON object.
+ * Returns an empty array when the object has no usable "scripts" map.
+ */
+function parsePackageJsonScriptsText(rawText: string): string[] | null {
+  try {
+    const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+
+    const obj = parsed as Record<string, unknown>;
+    if (
+      Object.prototype.hasOwnProperty.call(obj, 'scripts') &&
+      typeof obj.scripts === 'object' &&
+      obj.scripts !== null &&
+      !Array.isArray(obj.scripts)
+    ) {
+      const scriptsObj = obj.scripts as Record<string, unknown>;
+      return Object.keys(scriptsObj)
+        .filter((k) => Object.prototype.hasOwnProperty.call(scriptsObj, k))
+        .sort(compareCodeUnit);
+    }
+    return [];
+  } catch {
+    // Malformed package.json ignored safely
+    return null;
+  }
+}
+
+function recordPackageJsonEntry(ctx: ScanContext, dir: string, scripts: string[]): void {
+  // First successful parse wins per directory; the walk and the root scan may
+  // both encounter the root package.json.
+  if (!ctx.packageJsonScripts.has(dir)) {
+    ctx.packageJsonScripts.set(dir, scripts);
+  }
+}
+
 function scanProjectPackageJson(ctx: ScanContext): void {
   if (!ctx.projectRoot || !ctx.projectRootReal) return;
   const pkgPath = path.join(ctx.projectRoot, 'package.json');
@@ -654,28 +693,12 @@ function scanProjectPackageJson(ctx: ScanContext): void {
     return;
   }
 
-  try {
-    const rawText = readRes.buffer.toString('utf8');
-    const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
-    const parsed: unknown = JSON.parse(text);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return;
+  const scripts = parsePackageJsonScriptsText(readRes.buffer.toString('utf8'));
+  if (scripts === null) return;
 
-    ctx.hasPackageJson = true;
-    const obj = parsed as Record<string, unknown>;
-    if (
-      Object.prototype.hasOwnProperty.call(obj, 'scripts') &&
-      typeof obj.scripts === 'object' &&
-      obj.scripts !== null &&
-      !Array.isArray(obj.scripts)
-    ) {
-      const scriptsObj = obj.scripts as Record<string, unknown>;
-      ctx.packageScripts = Object.keys(scriptsObj)
-        .filter((k) => Object.prototype.hasOwnProperty.call(scriptsObj, k))
-        .sort(compareCodeUnit);
-    }
-  } catch {
-    // Malformed package.json ignored safely
-  }
+  ctx.hasPackageJson = true;
+  ctx.packageScripts = scripts;
+  recordPackageJsonEntry(ctx, '', scripts);
 }
 
 function walkProject(ctx: ScanContext): void {
@@ -752,6 +775,24 @@ function walkProject(ctx: ScanContext): void {
       fileCount += 1;
       ctx.existingRelPaths.add(childRel);
 
+      if (entry.name === 'package.json') {
+        const pkgRead = readBoundedFile(childReal, MAX_PACKAGE_JSON_BYTES);
+        if (pkgRead && !pkgRead.truncated) {
+          const scripts = parsePackageJsonScriptsText(pkgRead.buffer.toString('utf8'));
+          if (scripts !== null) {
+            const pkgDir = path.posix.dirname(childRel);
+            const dirKey = pkgDir === '.' ? '' : pkgDir;
+            recordPackageJsonEntry(ctx, dirKey, scripts);
+            if (dirKey === '') {
+              ctx.hasPackageJson = true;
+              ctx.packageScripts = scripts;
+            }
+          }
+        } else if (pkgRead && pkgRead.truncated) {
+          ctx.skippedTooLarge.add(childRel);
+        }
+      }
+
       const instrMatch = matchProjectInstruction(childRel);
       if (instrMatch) {
         readInstructionFile(ctx, childAbs, instrMatch.agent, 'project', instrMatch);
@@ -804,6 +845,9 @@ function finalizeInventory(
   const existingRelPaths = Array.from(ctx.existingRelPaths).sort(compareCodeUnit);
   const skippedTooLarge = Array.from(ctx.skippedTooLarge).sort(compareCodeUnit);
   const packageScripts = [...ctx.packageScripts].sort(compareCodeUnit);
+  const packageJsonScripts = Array.from(ctx.packageJsonScripts.entries())
+    .map(([dir, scripts]) => ({ dir, scripts: [...scripts].sort(compareCodeUnit) }))
+    .sort((a, b) => compareCodeUnit(a.dir, b.dir));
 
   return {
     schemaVersion: '1.0',
@@ -819,6 +863,7 @@ function finalizeInventory(
     scanTruncated: ctx.scanTruncated,
     hasPackageJson: ctx.hasPackageJson,
     packageScripts,
+    packageJsonScripts,
     skippedSymlinkEscapes: ctx.skippedSymlinkEscapes,
     skippedTooLarge,
   };
@@ -869,6 +914,7 @@ export function scanRig(options: ScanRigOptions = {}): RigInventory {
     scanTruncated: false,
     hasPackageJson: false,
     packageScripts: [],
+    packageJsonScripts: new Map<string, string[]>(),
     skippedSymlinkEscapes: 0,
     skippedTooLarge: new Set<string>(),
   };
@@ -1053,6 +1099,7 @@ export function scanSkillDir(skillDir: string, options: ScanSkillDirOptions = {}
     scanTruncated: false,
     hasPackageJson: false,
     packageScripts: [],
+    packageJsonScripts: new Map<string, string[]>(),
     skippedSymlinkEscapes: 0,
     skippedTooLarge: new Set<string>(),
   };
