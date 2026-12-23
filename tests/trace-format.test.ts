@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formatSarifReport } from '../src/format/sarif.js';
 import { formatTraceMarkdownReport } from '../src/format/trace-markdown.js';
 import { formatTraceSarifReport } from '../src/format/trace-sarif.js';
 import { formatTraceTerminalReport } from '../src/format/trace-terminal.js';
@@ -254,6 +255,49 @@ describe('trace SARIF formatter', () => {
     }
   });
 
+  it('preserves structured aggregation properties like static SARIF', () => {
+    const baseline = makeBaseline();
+    const aggregated = {
+      id: '0123456789ab',
+      ruleId: 'RL-SKL-03',
+      pillar: 'sync-structure' as const,
+      severity: 'info' as const,
+      title: 'Unreferenced bundled skill file',
+      message: 'Skill "demo" has 8 unreferenced bundled files (5 representative paths listed, +3 more).',
+      locations: [{ path: 'references/a.md' }],
+      evidence: 'unreferenced (8); +3 more',
+      suggestion: 'Remove or reference them.',
+      estimatedStartupTokensSaved: 0,
+      estimatedOnDemandTokensSaved: 0,
+      aggregation: {
+        total: 8,
+        samples: ['references/a\u0007.md', 'references/b.md'],
+        omitted: 6,
+      },
+    };
+    baseline.findings = [aggregated];
+    const staticParsed = JSON.parse(formatSarifReport(baseline)) as {
+      runs: Array<{
+        results: Array<{ ruleId: string; properties?: { aggregation?: unknown } }>;
+      }>;
+    };
+    const traceParsed = JSON.parse(formatTraceSarifReport(makeTraceReport({ baseline }))) as {
+      runs: Array<{
+        results: Array<{ ruleId: string; properties?: { aggregation?: unknown } }>;
+      }>;
+    };
+    const staticAgg = staticParsed.runs[0].results.find((r) => r.ruleId === 'RL-SKL-03')!
+      .properties!.aggregation;
+    const traceAgg = traceParsed.runs[0].results.find((r) => r.ruleId === 'RL-SKL-03')!
+      .properties!.aggregation;
+    expect(traceAgg).toEqual(staticAgg);
+    expect(traceAgg).toEqual({
+      total: 8,
+      samples: ['references/a.md', 'references/b.md'],
+      omitted: 6,
+    });
+  });
+
   it('keeps English runtime rule metadata canonical', () => {
     const parsed = JSON.parse(formatTraceSarifReport(makeTraceReport())) as {
       runs: Array<{
@@ -406,5 +450,76 @@ describe('trace HTML renderer', () => {
     expect(rawReport.runtime.findings[0].locations[0].path).toBe(
       '/opt/customhome/project/.mcp.json',
     );
+  });
+});
+
+
+describe('trace baseline incomplete scan markers', () => {
+  function makeIncompleteTraceReport() {
+    const baseline = makeBaseline();
+    baseline.scanMeta = { ...baseline.scanMeta, scanTruncated: true };
+    baseline.score = { ...baseline.score, lowerBound: true, incomplete: true };
+    baseline.summary = {
+      ...baseline.summary,
+      uniqueSkillsLowerBound: true,
+      uniqueSkillsIncomplete: true,
+    };
+    return makeTraceReport({ baseline });
+  }
+
+  it('propagates lower-bound markers across trace terminal, Markdown, HTML, JSON and SARIF (en + zh-CN)', () => {
+    const report = makeIncompleteTraceReport();
+    for (const lang of ['en', 'zh-CN'] as const) {
+      const marker = lang === 'en' ? 'incomplete scan · lower bound' : '不完整扫描 · 下界';
+      const grade = report.baseline.score.grade;
+
+      const terminal = formatTraceTerminalReport(report, { lang, color: false });
+      expect(terminal).toContain(`(${grade}) · ${marker}`);
+      expect(terminal).toContain(` (${marker})`);
+
+      const markdown = formatTraceMarkdownReport(report, { lang });
+      expect(markdown).toContain(`(${grade}) · ${marker}`);
+      expect(markdown).toContain(` (${marker})`);
+
+      const html = renderTraceHtmlReport(report, { lang });
+      if (lang === 'en') {
+        expect(html).toContain(`GRADE ${grade} · INCOMPLETE`);
+        expect(html).toContain('incomplete scan — lower bound');
+      } else {
+        expect(html).toContain(`等级 ${grade} · 不完整`);
+        expect(html).toContain('不完整扫描 · 下界');
+      }
+
+      const sarif = JSON.parse(formatTraceSarifReport(report, { lang })) as {
+        runs: Array<{ properties: Record<string, unknown> }>;
+      };
+      expect(sarif.runs[0].properties.incompleteScan).toBe(true);
+      expect(sarif.runs[0].properties.scoreLowerBound).toBe(true);
+      expect(sarif.runs[0].properties.scoreIncomplete).toBe(true);
+      expect(sarif.runs[0].properties.uniqueSkillsLowerBound).toBe(true);
+      expect(sarif.runs[0].properties.uniqueSkillsIncomplete).toBe(true);
+    }
+
+    const json = JSON.parse(JSON.stringify(report)) as typeof report;
+    expect(json.baseline.scanMeta.scanTruncated).toBe(true);
+    expect(json.baseline.score.lowerBound).toBe(true);
+    expect(json.baseline.score.incomplete).toBe(true);
+    expect(json.baseline.summary.uniqueSkillsLowerBound).toBe(true);
+    expect(json.baseline.summary.uniqueSkillsIncomplete).toBe(true);
+  });
+
+  it('does not add trace lower-bound markers to complete baselines', () => {
+    const report = makeTraceReport();
+    const grade = report.baseline.score.grade;
+    expect(formatTraceTerminalReport(report, { color: false })).not.toContain('incomplete scan · lower bound');
+    expect(formatTraceMarkdownReport(report)).not.toContain('incomplete scan · lower bound');
+    const html = renderTraceHtmlReport(report);
+    expect(html).not.toContain('incomplete scan — lower bound');
+    expect(html).not.toContain(`GRADE ${grade} · INCOMPLETE`);
+    const sarif = JSON.parse(formatTraceSarifReport(report)) as {
+      runs: Array<{ properties: Record<string, unknown> }>;
+    };
+    expect(sarif.runs[0].properties.incompleteScan).toBeUndefined();
+    expect(sarif.runs[0].properties.scoreLowerBound).toBeUndefined();
   });
 });

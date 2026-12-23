@@ -54,6 +54,26 @@ export interface CodexExecResult {
   invalidLines: number;
 }
 
+export interface ClaudeTranscriptOptions {
+  projectDir: string;
+  tracePath: string;
+  inputPath?: string;
+  inputText?: string;
+  env?: Record<string, string | undefined>;
+  nowMs?: () => number;
+}
+
+export interface ClaudeTranscriptResult {
+  handled: boolean;
+  eventsWritten: number;
+  invalidLines: number;
+  ignoredLines: number;
+  complete: boolean;
+  truncated: boolean;
+  mappedSkillActivations: number;
+  mappedMcpCalls: number;
+}
+
 export interface TraceWatchOptions {
   tracePath: string;
   projectDir: string;
@@ -88,7 +108,44 @@ export interface McpProbeOptions {
   traceOutPath?: string;
   toolVersion?: string;
   env?: Record<string, string | undefined>;
+  nowMs?: () => number;
 }
+
+export type McpProbeFailureStage = 'spawn' | 'initialize' | 'tools/list';
+
+export type McpProbeFailureReason =
+  | 'spawn_failed'
+  | 'timeout'
+  | 'stdout_not_json'
+  | 'framing_error'
+  | 'early_exit'
+  | 'handshake_error'
+  | 'version_mismatch'
+  | 'invalid_response'
+  | 'tools_error'
+  | 'pagination_error'
+  | 'tool_limit'
+  | 'write_error'
+  | 'protocol_error';
+
+export type McpProbeStdoutClassification =
+  | 'empty'
+  | 'json_like'
+  | 'html'
+  | 'xml'
+  | 'log'
+  | 'plain_text'
+  | 'binary'
+  | 'unknown';
+
+export type McpProbeStderrClassification =
+  | 'empty'
+  | 'log'
+  | 'warning'
+  | 'error'
+  | 'stack_trace'
+  | 'usage'
+  | 'unknown';
 
 export interface McpProbeResult {
   ok: boolean;
@@ -99,7 +156,27 @@ export interface McpProbeResult {
   toolsListMs: number;
   toolCount: number;
   schemaTokenEstimate: number;
+  configHash: string;
+  tokenEstimatorVersion: string;
+  probedAt: string;
   failureCode?: 'timeout' | 'spawn_error' | 'protocol_error';
+  /** Diagnostics below are only present when `ok` is false. */
+  failureStage?: McpProbeFailureStage;
+  failureReason?: McpProbeFailureReason;
+  exitCode?: number;
+  exitSignal?: string;
+  stdoutNonJson?: boolean;
+  stdoutBytes?: number;
+  stdoutClassification?: McpProbeStdoutClassification;
+  /** Sanitized, bounded single-line preview of the first undecodable stdout bytes. */
+  stdoutPreview?: string;
+  stdoutPreviewTruncated?: boolean;
+  stderrPresent?: boolean;
+  stderrBytes?: number;
+  stderrLines?: number;
+  stderrClassification?: McpProbeStderrClassification;
+  /** Fixed, non-raw summary; raw stderr is never exposed. */
+  stderrSummary?: string;
 }
 
 export interface SkillProbeOptions {

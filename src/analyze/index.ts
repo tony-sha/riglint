@@ -15,6 +15,13 @@ export { analyzeReferences } from './references.js';
 export { analyzeSkillsAndDrift } from './skills-drift.js';
 export { computeScore } from './score.js';
 export { buildDietPlan } from './plan.js';
+export {
+  applyMcpMeasurements,
+  mergeMcpMeasurementRecords,
+  toMeasurementFailureCode,
+  validateMcpMeasurementFile,
+  validateMcpMeasurementRecords,
+} from './measurements.js';
 
 const MAX_MESSAGE_LEN = 320;
 const MAX_EVIDENCE_LEN = 240;
@@ -52,6 +59,15 @@ function normalizeFinding(finding: Finding): Finding {
   if (finding.evidence !== undefined) {
     normalized.evidence = clip(finding.evidence, MAX_EVIDENCE_LEN);
   }
+  if (finding.aggregation !== undefined) {
+    // Keep structured sample paths consistent with locations[].path (full
+    // relative paths); display layers truncate long paths by width.
+    normalized.aggregation = {
+      total: finding.aggregation.total,
+      samples: [...finding.aggregation.samples],
+      omitted: finding.aggregation.omitted,
+    };
+  }
   return normalized;
 }
 
@@ -79,17 +95,32 @@ export function auditInventory(inventory: RigInventory, options?: AuditOptions):
   const referenceFindings = analyzeReferences(inventory, locale);
   const driftResult = analyzeSkillsAndDrift(inventory, locale);
 
+  const otherFindings = [
+    ...collisionResult.findings,
+    ...contradictionFindings,
+    ...referenceFindings,
+    ...driftResult.findings,
+  ];
   const findings = sortFindings(
-    [
-      ...taxResult.findings,
-      ...collisionResult.findings,
-      ...contradictionFindings,
-      ...referenceFindings,
-      ...driftResult.findings,
-    ].map(normalizeFinding),
+    [...taxResult.findings, ...otherFindings].map(normalizeFinding),
   );
 
+  const scanTruncated = inventory.scanTruncated === true;
   const score = computeScore(findings);
+  if (scanTruncated) {
+    score.lowerBound = true;
+    score.incomplete = true;
+  }
+  if (options?.mcpMeasurements !== undefined) {
+    const { mcpMeasurements: _ignored, ...staticOptions } = options;
+    const staticTaxResult = analyzeTax(inventory, staticOptions, locale);
+    const staticFindings = sortFindings(
+      [...staticTaxResult.findings, ...otherFindings].map(normalizeFinding),
+    );
+    const staticScore = computeScore(staticFindings);
+    score.staticTotal = staticScore.total;
+    score.staticGrade = staticScore.grade;
+  }
   const dietPlan = buildDietPlan(findings);
 
   const uniqueSkills = new Set(
@@ -107,7 +138,7 @@ export function auditInventory(inventory: RigInventory, options?: AuditOptions):
 
   return {
     schemaVersion: '1.0',
-    toolVersion: options?.toolVersion ?? '0.1.1',
+    toolVersion: options?.toolVersion ?? '0.2.0',
     generatedAt: options?.generatedAt ?? null,
     redacted: false,
     locale,
@@ -116,6 +147,9 @@ export function auditInventory(inventory: RigInventory, options?: AuditOptions):
       instructionFiles: inventory.instructions.length,
       skills: inventory.skills.length,
       uniqueSkills,
+      ...(scanTruncated
+        ? { uniqueSkillsLowerBound: true, uniqueSkillsIncomplete: true }
+        : {}),
       mcpServers: inventory.mcpServers.length,
       enabledMcpServers: taxResult.contextTax.enabledMcpCount,
       errors,
@@ -129,7 +163,7 @@ export function auditInventory(inventory: RigInventory, options?: AuditOptions):
     driftMatrix: driftResult.driftMatrix,
     dietPlan,
     scanMeta: {
-      scanTruncated: inventory.scanTruncated,
+      scanTruncated,
       skippedSymlinkEscapes: inventory.skippedSymlinkEscapes,
       skippedTooLarge: [...inventory.skippedTooLarge].sort(cmpStr),
     },

@@ -8,6 +8,11 @@ const ADAPTER_ERROR_MESSAGES: Record<AdapterErrorCode, string> = {
   HOOK_INPUT_TOO_LARGE: 'Hook input exceeds the maximum size.',
   CODEX_INVALID_INPUT: 'Codex input is invalid.',
   CODEX_INPUT_TOO_LARGE: 'Codex input exceeds the maximum size.',
+  CLAUDE_TRANSCRIPT_INVALID_INPUT: 'Claude transcript input is invalid.',
+  CLAUDE_TRANSCRIPT_INPUT_TOO_LARGE: 'Claude transcript input exceeds the maximum size.',
+  CLAUDE_TRANSCRIPT_LINE_LIMIT: 'Claude transcript input exceeds the maximum line count.',
+  CLAUDE_TRANSCRIPT_EVENT_LIMIT: 'Claude transcript input exceeds the maximum event count.',
+  CLAUDE_TRANSCRIPT_IO_ERROR: 'Claude transcript I/O operation failed.',
   MCP_PROXY_INVALID_ARGS: 'Invalid MCP proxy arguments.',
   MCP_SERVER_NOT_FOUND: 'MCP server was not found.',
   MCP_SERVER_AMBIGUOUS: 'MCP server reference is ambiguous.',
@@ -38,13 +43,26 @@ const TRACE_WRITER_ERROR_MESSAGES: Record<TraceWriterErrorCode, string> = {
   TRACE_WRITER_IO_ERROR: 'Trace writer I/O operation failed.',
 };
 
+export type AdapterErrorDetail = string | number | boolean;
+
+export interface AdapterErrorOptions {
+  /** Optional fixed machine-readable diagnostic, safe to expose. */
+  diagnosticCode?: string;
+  /** Optional bounded, non-sensitive metadata. Never include raw user content. */
+  details?: Readonly<Record<string, AdapterErrorDetail>>;
+}
+
 export class AdapterError extends Error {
   readonly code: AdapterErrorCode;
+  readonly diagnosticCode?: string;
+  readonly details?: Readonly<Record<string, AdapterErrorDetail>>;
 
-  constructor(code: AdapterErrorCode, message?: string) {
+  constructor(code: AdapterErrorCode, message?: string, options?: AdapterErrorOptions) {
     super(message ?? ADAPTER_ERROR_MESSAGES[code]);
     this.name = 'AdapterError';
     this.code = code;
+    if (options?.diagnosticCode !== undefined) this.diagnosticCode = options.diagnosticCode;
+    if (options?.details !== undefined) this.details = options.details;
   }
 }
 

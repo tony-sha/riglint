@@ -4,6 +4,7 @@
 import {
   getDriftStatusLabel,
   getHtmlLabels,
+  getMcpCoverageLabel,
   getPillarLabel,
   getPillarShortLabel,
   getScopeLabel,
@@ -25,6 +26,7 @@ import {
   redactReport,
   sha256Base64,
   stripControlChars,
+  truncateDisplayPath,
 } from '../utils/index.js';
 import {
   renderCollisionsSvg,
@@ -418,20 +420,41 @@ function renderFindingsSection(report: RigLintReport, locale: ReportLocale): str
           f.message,
           f.evidence ?? '',
           f.suggestion,
-          ...f.locations.map((l) => l.path),
+          ...(f.aggregation
+            ? f.aggregation.samples.map((sample) => truncateDisplayPath(sample))
+            : f.locations.map((l) => truncateDisplayPath(l.path))),
         ].join(' '),
       );
-      const locHtml = f.locations
-        .map((loc) => {
-          const lineSuffix =
-            loc.line !== undefined
-              ? loc.endLine !== undefined && loc.endLine !== loc.line
-                ? `:${loc.line}-${loc.endLine}`
-                : `:${loc.line}`
-              : '';
-          return `<code class="rl-path-chip">${cleanHtml(`${loc.path}${lineSuffix}`)}</code>`;
-        })
-        .join('');
+      const locHtml = f.aggregation
+        ? ''
+        : f.locations
+            .map((loc) => {
+              const lineSuffix =
+                loc.line !== undefined
+                  ? loc.endLine !== undefined && loc.endLine !== loc.line
+                    ? `:${loc.line}-${loc.endLine}`
+                    : `:${loc.line}`
+                  : '';
+              return `<code class="rl-path-chip">${cleanHtml(`${truncateDisplayPath(loc.path)}${lineSuffix}`)}</code>`;
+            })
+            .join('');
+      const aggregateHtml = f.aggregation
+        ? [
+            `<details class="rl-aggregate-details">`,
+            `  <summary>${cleanHtml(labels.aggregateDetailsSummary(f.aggregation.total, f.aggregation.samples.length))}</summary>`,
+            `  <ul class="rl-aggregate-list">`,
+            ...f.aggregation.samples.map(
+              (sample) => `    <li><code class="rl-path-chip">${cleanHtml(truncateDisplayPath(sample))}</code></li>`,
+            ),
+            `  </ul>`,
+            f.aggregation.omitted > 0
+              ? `  <p class="rl-aggregate-omitted">${cleanHtml(labels.aggregateOmitted(f.aggregation.omitted))}</p>`
+              : '',
+            `</details>`,
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : '';
       const evidenceHtml =
         f.evidence !== undefined && f.evidence.length > 0
           ? `<pre class="rl-evidence">${cleanHtml(f.evidence)}</pre>`
@@ -459,6 +482,7 @@ function renderFindingsSection(report: RigLintReport, locale: ReportLocale): str
         `  <h3>${cleanHtml(f.title)}</h3>`,
         `  <p class="rl-finding-msg">${cleanHtml(f.message)}</p>`,
         locHtml ? `  <div class="rl-targets">${locHtml}</div>` : '',
+        aggregateHtml ? `  ${aggregateHtml}` : '',
         evidenceHtml ? `  ${evidenceHtml}` : '',
         `  <p class="rl-suggestion"><strong>${cleanHtml(labels.fixPrefix)}</strong> ${cleanHtml(f.suggestion)}</p>`,
         `</article>`,
@@ -813,6 +837,31 @@ html, body {
   border: 1px solid var(--rl-border);
   color: var(--rl-ink);
 }
+.rl-aggregate-details {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--rl-border);
+  background: var(--rl-surface);
+  font-size: 12px;
+}
+.rl-aggregate-details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.rl-aggregate-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.rl-aggregate-omitted {
+  margin: 8px 0 0;
+  color: var(--rl-muted);
+  font-size: 11.5px;
+}
 .rl-evidence {
   margin: 0 0 8px;
   padding: 9px 11px;
@@ -939,11 +988,60 @@ export function renderHtmlReport(
 
   const collisionErrors = safeReport.collisions.filter((c) => c.severity === 'error').length;
   const collisionWarns = safeReport.collisions.length - collisionErrors;
+  const scanIncomplete =
+    safeReport.scanMeta.scanTruncated === true ||
+    safeReport.score.lowerBound === true ||
+    safeReport.score.incomplete === true;
+  const uniqueIncomplete =
+    scanIncomplete ||
+    safeReport.summary.uniqueSkillsLowerBound === true ||
+    safeReport.summary.uniqueSkillsIncomplete === true;
+  const scoreForChart = scanIncomplete
+    ? { ...safeReport.score, lowerBound: true, incomplete: true }
+    : safeReport.score;
 
-  const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${REPORT_SCRIPT_CSP_HASH}'; img-src data:; base-uri 'none'; form-action 'none';`;
+  const hasMeasurement = safeReport.contextTax.mcpMeasurement !== undefined;
+  const inlineScript = hasMeasurement
+    ? REPORT_INLINE_SCRIPT.replace(
+        'report.contextTax.totalEstimatedStartupTokens',
+        '(report.contextTax.effectiveTotalStartupTokens != null ? report.contextTax.effectiveTotalStartupTokens : report.contextTax.totalEstimatedStartupTokens)',
+      ).replace(
+        'report.contextTax.pctOf200k',
+        '(report.contextTax.mcpMeasurement && report.contextTax.mcpMeasurement.effectivePctOf200k != null ? report.contextTax.mcpMeasurement.effectivePctOf200k : report.contextTax.pctOf200k)',
+      )
+    : REPORT_INLINE_SCRIPT;
+  const scriptCspHash = hasMeasurement ? sha256Base64(inlineScript) : REPORT_SCRIPT_CSP_HASH;
+  const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${scriptCspHash}'; img-src data:; base-uri 'none'; form-action 'none';`;
 
-  const scoreSvg = renderScoreGaugeSvg(safeReport.score, locale);
+  const scoreSvg = renderScoreGaugeSvg(scoreForChart, locale);
   const taxSvg = renderContextTaxSvg(safeReport.contextTax, locale);
+  const tax = safeReport.contextTax;
+  const measurement = tax.mcpMeasurement;
+  const kpiScoreBase = scanIncomplete
+    ? labels.kpiScoreSubIncomplete(safeReport.score.grade, safeReport.summary.errors, safeReport.summary.warnings, safeReport.summary.infos)
+    : labels.kpiScoreSub(safeReport.score.grade, safeReport.summary.errors, safeReport.summary.warnings, safeReport.summary.infos);
+  const kpiScoreSubText =
+    safeReport.score.staticTotal !== undefined && safeReport.score.staticGrade !== undefined
+      ? `${kpiScoreBase} · ${labels.kpiScoreStatic(safeReport.score.staticTotal, safeReport.score.staticGrade)}`
+      : kpiScoreBase;
+  const kpiTaxTotal =
+    measurement !== undefined && tax.effectiveTotalStartupTokens !== undefined
+      ? tax.effectiveTotalStartupTokens
+      : tax.totalEstimatedStartupTokens;
+  const kpiTaxSubText =
+    measurement !== undefined
+      ? labels.kpiTaxSubMeasured(
+          measurement.effectivePctOf200k.toFixed(1),
+          formatUsd(measurement.effectiveCostPer1000TurnsUncachedUsd),
+          getMcpCoverageLabel(measurement.coverage, locale),
+          measurement.measuredServers,
+          measurement.enabledServers,
+          formatInt(measurement.staticTotalStartupTokens),
+        )
+      : labels.kpiTaxSub(
+          tax.pctOf200k.toFixed(1),
+          formatUsd(tax.estCostPer1000TurnsUncachedUsd),
+        );
   const collisionsSvg = renderCollisionsSvg(safeReport.collisions, locale);
 
   const privacyBadge = safeReport.redacted
@@ -999,17 +1097,21 @@ export function renderHtmlReport(
     `      <div class="rl-kpi">`,
     `        <div class="rl-kpi-label">${cleanHtml(labels.kpiScoreLabel)}</div>`,
     `        <div class="rl-kpi-val">${Math.round(safeReport.score.total)}<span style="font-size:15px;font-weight:500;color:var(--rl-muted)">/100</span></div>`,
-    `        <div class="rl-kpi-sub">${cleanHtml(labels.kpiScoreSub(safeReport.score.grade, safeReport.summary.errors, safeReport.summary.warnings, safeReport.summary.infos))}</div>`,
+    `        <div class="rl-kpi-sub">${cleanHtml(kpiScoreSubText)}</div>`,
     `      </div>`,
     `      <div class="rl-kpi">`,
     `        <div class="rl-kpi-label">${cleanHtml(labels.kpiTaxLabel)}</div>`,
-    `        <div class="rl-kpi-val">${formatInt(safeReport.contextTax.totalEstimatedStartupTokens)}</div>`,
-    `        <div class="rl-kpi-sub">${cleanHtml(labels.kpiTaxSub(safeReport.contextTax.pctOf200k.toFixed(1), formatUsd(safeReport.contextTax.estCostPer1000TurnsUncachedUsd)))}</div>`,
+    `        <div class="rl-kpi-val">${formatInt(kpiTaxTotal)}</div>`,
+    `        <div class="rl-kpi-sub">${cleanHtml(kpiTaxSubText)}</div>`,
     `      </div>`,
     `      <div class="rl-kpi">`,
     `        <div class="rl-kpi-label">${cleanHtml(labels.kpiCollisionsLabel)}</div>`,
     `        <div class="rl-kpi-val">${safeReport.collisions.length}</div>`,
-    `        <div class="rl-kpi-sub">${cleanHtml(labels.kpiCollisionsSub(collisionErrors, collisionWarns, safeReport.summary.uniqueSkills))}</div>`,
+    `        <div class="rl-kpi-sub">${cleanHtml(
+          uniqueIncomplete
+            ? labels.kpiCollisionsSubIncomplete(collisionErrors, collisionWarns, safeReport.summary.uniqueSkills)
+            : labels.kpiCollisionsSub(collisionErrors, collisionWarns, safeReport.summary.uniqueSkills),
+        )}</div>`,
     `      </div>`,
     `      <div class="rl-kpi">`,
     `        <div class="rl-kpi-label">${cleanHtml(labels.kpiReclaimLabel)}</div>`,
@@ -1032,7 +1134,7 @@ export function renderHtmlReport(
     `  </main>`,
     `  <script type="application/json" id="riglint-data">${escapeJsonForScript(safeReport)}</script>`,
     `  <script type="application/json" id="riglint-ui">${escapeJsonForScript(labels.ui)}</script>`,
-    `  <script>${REPORT_INLINE_SCRIPT}</script>`,
+    `  <script>${inlineScript}</script>`,
     `</body>`,
     `</html>`,
     ``,

@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import type { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { runClaudeHook } from '../adapters/claude-hook.js';
+import { runClaudeTranscriptAdapter } from '../adapters/claude-transcript.js';
 import { runCodexExecAdapter } from '../adapters/codex-exec.js';
 import { createAdapterContext, getLocalRedactOptions } from '../adapters/context.js';
 import { AdapterError, TraceWriterError } from '../adapters/errors.js';
@@ -13,7 +14,12 @@ import { runMcpProbe } from '../adapters/mcp-probe.js';
 import { runMcpProxy } from '../adapters/mcp-proxy.js';
 import { writeAdapterOutputFile } from '../adapters/output-file.js';
 import { runSkillProbe } from '../adapters/skill-probe.js';
-import { auditInventory } from '../analyze/index.js';
+import {
+  auditInventory,
+  mergeMcpMeasurementRecords,
+  toMeasurementFailureCode,
+  validateMcpMeasurementFile,
+} from '../analyze/index.js';
 import { scanRig, scanSkillDir } from '../discover/index.js';
 import { formatMarkdownReport, formatSarifReport, formatTerminalReport } from '../format/index.js';
 import { formatTraceMarkdownReport } from '../format/trace-markdown.js';
@@ -33,7 +39,18 @@ import { filterInventory, getBaselineManifest } from '../trace/fingerprint.js';
 import { readTraceFile } from '../trace/file.js';
 import { redactTraceReport } from '../trace/redact.js';
 import { watchTrace } from '../trace/watch.js';
-import type { AuditOptions, ReportLocale, RigInventory, RigLintReport } from '../types/index.js';
+import {
+  MAX_MCP_MEASUREMENT_FILE_BYTES,
+  MAX_MCP_MEASUREMENT_SCHEMA_TOKENS,
+  MAX_MCP_MEASUREMENT_TOOL_COUNT,
+  MCP_MEASUREMENT_SCHEMA_VERSION,
+  MeasurementInputError,
+  type AuditOptions,
+  type McpMeasurementRecord,
+  type ReportLocale,
+  type RigInventory,
+  type RigLintReport,
+} from '../types/index.js';
 import { TraceInputError, type RigLintTraceReport } from '../types/runtime.js';
 import { redactReport } from '../utils/index.js';
 import { CliArgError, formatHelpText, parseCliArgs, type ParsedCliArgs } from './args.js';
@@ -49,7 +66,7 @@ export interface CliIo {
   stderrStream?: Writable;
 }
 
-const DEFAULT_VERSION = '0.1.1';
+const DEFAULT_VERSION = '0.2.0';
 
 export function readPackageVersion(): string {
   try {
@@ -115,7 +132,12 @@ function resolveCliLocale(
   return 'en';
 }
 
-function buildAuditOptions(args: ParsedCliArgs, version: string, locale: ReportLocale): AuditOptions {
+function buildAuditOptions(
+  args: ParsedCliArgs,
+  version: string,
+  locale: ReportLocale,
+  mcpMeasurements?: McpMeasurementRecord[],
+): AuditOptions {
   const opts: AuditOptions = {
     lang: locale,
     generatedAt: args.deterministic ? null : new Date().toISOString(),
@@ -127,6 +149,9 @@ function buildAuditOptions(args: ParsedCliArgs, version: string, locale: ReportL
       args.maxStartupTokens,
       Math.round(args.maxStartupTokens * 2.5),
     );
+  }
+  if (mcpMeasurements !== undefined) {
+    opts.mcpMeasurements = mcpMeasurements;
   }
   return opts;
 }
@@ -207,9 +232,10 @@ function fixedTraceInputError(err: unknown): string {
 
 const MAX_HOOK_INPUT_BYTES = 1_048_576;
 const MAX_CODEX_INPUT_BYTES = 10_485_760;
+const MAX_CLAUDE_TRANSCRIPT_INPUT_BYTES = 33_554_432;
 
 function fixedFailureCode(err: unknown, fallback: string): string {
-  if (err instanceof AdapterError || err instanceof TraceWriterError) {
+  if (err instanceof AdapterError || err instanceof TraceWriterError || err instanceof MeasurementInputError) {
     return err.code;
   }
   return fallback;
@@ -226,7 +252,10 @@ function resolveDirArg(io: CliIo, targetDir: string | null): string {
 async function readStdinBounded(
   io: CliIo,
   maxBytes: number,
-  tooLargeCode: 'HOOK_INPUT_TOO_LARGE' | 'CODEX_INPUT_TOO_LARGE',
+  tooLargeCode:
+    | 'HOOK_INPUT_TOO_LARGE'
+    | 'CODEX_INPUT_TOO_LARGE'
+    | 'CLAUDE_TRANSCRIPT_INPUT_TOO_LARGE',
 ): Promise<Buffer> {
   const source = io.stdin ?? process.stdin;
   if (typeof source === 'string') {
@@ -302,7 +331,10 @@ async function readStdinBounded(
 
 function decodeUtf8Strict(
   bytes: Buffer,
-  invalidCode: 'HOOK_INVALID_INPUT' | 'CODEX_INVALID_INPUT',
+  invalidCode:
+    | 'HOOK_INVALID_INPUT'
+    | 'CODEX_INVALID_INPUT'
+    | 'CLAUDE_TRANSCRIPT_INVALID_INPUT',
   ignoreBom: boolean,
 ): string {
   try {
@@ -374,6 +406,84 @@ function readRegularFileBounded(filePath: string, maxBytes: number): Buffer {
   }
 }
 
+function readMeasurementsFile(filePath: string, allowMissing: boolean): McpMeasurementRecord[] {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (allowMissing && code === 'ENOENT') return [];
+    throw new MeasurementInputError('MEASUREMENTS_UNREADABLE');
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new MeasurementInputError('MEASUREMENTS_NOT_REGULAR_FILE');
+  }
+
+  let fd: number | null = null;
+  try {
+    const flags =
+      fs.constants.O_RDONLY |
+      (process.platform === 'win32' ? 0 : (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      fd = fs.openSync(filePath, flags);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ELOOP') throw new MeasurementInputError('MEASUREMENTS_NOT_REGULAR_FILE');
+      throw new MeasurementInputError('MEASUREMENTS_UNREADABLE');
+    }
+    let fst: fs.Stats;
+    try {
+      fst = fs.fstatSync(fd);
+    } catch {
+      throw new MeasurementInputError('MEASUREMENTS_UNREADABLE');
+    }
+    if (!fst.isFile()) throw new MeasurementInputError('MEASUREMENTS_NOT_REGULAR_FILE');
+    if (fst.size > MAX_MCP_MEASUREMENT_FILE_BYTES) {
+      throw new MeasurementInputError('MEASUREMENTS_TOO_LARGE');
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const scratch = Buffer.allocUnsafe(65_536);
+    for (;;) {
+      let read: number;
+      try {
+        read = fs.readSync(fd, scratch, 0, scratch.length, null);
+      } catch {
+        throw new MeasurementInputError('MEASUREMENTS_UNREADABLE');
+      }
+      if (read === 0) break;
+      total += read;
+      if (total > MAX_MCP_MEASUREMENT_FILE_BYTES) {
+        throw new MeasurementInputError('MEASUREMENTS_TOO_LARGE');
+      }
+      chunks.push(Buffer.from(scratch.subarray(0, read)));
+    }
+
+    let text: string;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(Buffer.concat(chunks));
+    } catch {
+      throw new MeasurementInputError('MEASUREMENTS_INVALID');
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new MeasurementInputError('MEASUREMENTS_INVALID');
+    }
+    return validateMcpMeasurementFile(parsed).records;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+  }
+}
+
 function formatMcpProbeSummary(result: Awaited<ReturnType<typeof runMcpProbe>>): string {
   const lines = [
     `ok: ${result.ok}`,
@@ -386,6 +496,26 @@ function formatMcpProbeSummary(result: Awaited<ReturnType<typeof runMcpProbe>>):
     `schemaTokenEstimate: ${result.schemaTokenEstimate}`,
   ];
   if (result.failureCode !== undefined) lines.push(`failureCode: ${result.failureCode}`);
+  if (result.failureStage !== undefined) lines.push(`failureStage: ${result.failureStage}`);
+  if (result.failureReason !== undefined) lines.push(`failureReason: ${result.failureReason}`);
+  if (result.exitCode !== undefined) lines.push(`exitCode: ${result.exitCode}`);
+  if (result.exitSignal !== undefined) lines.push(`exitSignal: ${result.exitSignal}`);
+  if (result.stdoutNonJson !== undefined) lines.push(`stdoutNonJson: ${result.stdoutNonJson}`);
+  if (result.stdoutBytes !== undefined) lines.push(`stdoutBytes: ${result.stdoutBytes}`);
+  if (result.stdoutClassification !== undefined) {
+    lines.push(`stdoutClassification: ${result.stdoutClassification}`);
+  }
+  if (result.stdoutPreview !== undefined) lines.push(`stdoutPreview: ${result.stdoutPreview}`);
+  if (result.stdoutPreviewTruncated !== undefined) {
+    lines.push(`stdoutPreviewTruncated: ${result.stdoutPreviewTruncated}`);
+  }
+  if (result.stderrPresent !== undefined) lines.push(`stderrPresent: ${result.stderrPresent}`);
+  if (result.stderrBytes !== undefined) lines.push(`stderrBytes: ${result.stderrBytes}`);
+  if (result.stderrLines !== undefined) lines.push(`stderrLines: ${result.stderrLines}`);
+  if (result.stderrClassification !== undefined) {
+    lines.push(`stderrClassification: ${result.stderrClassification}`);
+  }
+  if (result.stderrSummary !== undefined) lines.push(`stderrSummary: ${result.stderrSummary}`);
   return `${lines.join('\n')}\n`;
 }
 
@@ -506,6 +636,42 @@ async function runCodexExecCli(args: ParsedCliArgs, io: CliIo): Promise<number> 
   }
 }
 
+async function runClaudeTranscriptCli(args: ParsedCliArgs, io: CliIo): Promise<number> {
+  try {
+    const projectDir = resolveDirArg(io, args.targetDir);
+    const tracePath = path.resolve(io.cwd, args.tracePath ?? '');
+    if (args.inputPath === null || args.inputPath === '-') {
+      const bytes = await readStdinBounded(
+        io,
+        MAX_CLAUDE_TRANSCRIPT_INPUT_BYTES,
+        'CLAUDE_TRANSCRIPT_INPUT_TOO_LARGE',
+      );
+      const inputText = decodeUtf8Strict(
+        bytes,
+        'CLAUDE_TRANSCRIPT_INVALID_INPUT',
+        false,
+      );
+      runClaudeTranscriptAdapter({
+        projectDir,
+        tracePath,
+        inputText,
+        env: io.env,
+      });
+    } else {
+      runClaudeTranscriptAdapter({
+        projectDir,
+        tracePath,
+        inputPath: path.resolve(io.cwd, args.inputPath),
+        env: io.env,
+      });
+    }
+    return 0;
+  } catch (err) {
+    writeFixedFailure(io, fixedFailureCode(err, 'CLAUDE_TRANSCRIPT_IO_ERROR'));
+    return 1;
+  }
+}
+
 function resolveWatchLocale(args: ParsedCliArgs, projectDir: string, io: CliIo): ReportLocale {
   if (args.lang === 'en' || args.lang === 'zh-CN') return args.lang;
   try {
@@ -575,9 +741,22 @@ async function runProbeMcpCli(
   io: CliIo,
   version: string,
 ): Promise<number> {
+  const projectDir = resolveDirArg(io, args.targetDir);
+  const measurementsOutPath =
+    args.measurementsOutPath === null ? null : path.resolve(io.cwd, args.measurementsOutPath);
+  let existingRecords: McpMeasurementRecord[] = [];
+  if (measurementsOutPath !== null) {
+    try {
+      existingRecords = readMeasurementsFile(measurementsOutPath, true);
+    } catch (err) {
+      writeFixedFailure(io, fixedFailureCode(err, 'MEASUREMENTS_INVALID'));
+      return 1;
+    }
+  }
+
   try {
     const result = await runMcpProbe({
-      projectDir: resolveDirArg(io, args.targetDir),
+      projectDir,
       serverName: args.serverName ?? '',
       toolVersion: version,
       env: io.env,
@@ -589,6 +768,42 @@ async function runProbeMcpCli(
         ? {}
         : { traceOutPath: path.resolve(io.cwd, args.traceOutPath) }),
     });
+
+    if (measurementsOutPath !== null) {
+      const record: McpMeasurementRecord = {
+        serverRef: result.serverRef,
+        configHash: result.configHash,
+        transport: 'stdio',
+        ok: result.ok,
+        toolCount: result.ok
+          ? Math.min(MAX_MCP_MEASUREMENT_TOOL_COUNT, Math.max(0, Math.trunc(result.toolCount)))
+          : 0,
+        schemaTokenEstimate: result.ok
+          ? Math.min(MAX_MCP_MEASUREMENT_SCHEMA_TOKENS, Math.max(0, Math.trunc(result.schemaTokenEstimate)))
+          : 0,
+        tokenEstimatorVersion: result.tokenEstimatorVersion,
+        probedAt: result.probedAt,
+      };
+      if (!result.ok) {
+        record.failureCode = toMeasurementFailureCode(result.failureCode);
+      }
+      const records = mergeMcpMeasurementRecords(existingRecords, record);
+      const file = {
+        schemaVersion: MCP_MEASUREMENT_SCHEMA_VERSION,
+        records,
+      };
+      try {
+        writeAdapterOutputFile(
+          measurementsOutPath,
+          `${JSON.stringify(file, null, 2)}\n`,
+          projectDir,
+        );
+      } catch {
+        writeFixedFailure(io, 'MEASUREMENTS_IO_ERROR');
+        return 1;
+      }
+    }
+
     io.stdout(args.json ? `${JSON.stringify(result)}\n` : formatMcpProbeSummary(result));
     return result.ok ? 0 : 1;
   } catch (err) {
@@ -791,6 +1006,9 @@ export async function runCli(argv: readonly string[], customIo?: Partial<CliIo>)
     return await runHookCli(args, io);
   }
   if (args.command === 'adapter') {
+    if (args.subcommand === 'claude-transcript') {
+      return await runClaudeTranscriptCli(args, io);
+    }
     return await runCodexExecCli(args, io);
   }
   if (args.command === 'trace-watch') {
@@ -820,6 +1038,16 @@ export async function runCli(argv: readonly string[], customIo?: Partial<CliIo>)
 
   if (args.command === 'trace') {
     return runTraceCli(args, io, version);
+  }
+
+  let mcpMeasurements: McpMeasurementRecord[] | undefined;
+  if (args.measurementsPath !== null) {
+    try {
+      mcpMeasurements = readMeasurementsFile(path.resolve(io.cwd, args.measurementsPath), false);
+    } catch (err) {
+      writeFixedFailure(io, fixedFailureCode(err, 'MEASUREMENTS_INVALID'));
+      return 1;
+    }
   }
 
   let inventory: RigInventory;
@@ -871,7 +1099,7 @@ export async function runCli(argv: readonly string[], customIo?: Partial<CliIo>)
     return 1;
   }
 
-  const auditOptions = buildAuditOptions(args, version, resolvedLocale);
+  const auditOptions = buildAuditOptions(args, version, resolvedLocale, mcpMeasurements);
   const rawReport = auditInventory(inventory, auditOptions);
   const redactOpts = getLocalRedactOptions(inventory);
   const redactedReport = redactReport(rawReport, redactOpts);

@@ -211,7 +211,16 @@ function buildMcpIncident(input: TraceSampleInput): string {
   const collisionSkills = findCollisionSkills(input.inventory, input.baseline);
   const fallbackSkill = skillsFor(input.inventory, agent)[0];
   const enabledMcps = enabledMcpsFor(input.inventory, agent);
-  const usedMcps = enabledMcps.length > 1 ? enabledMcps.slice(0, -1) : enabledMcps;
+  // Leave one enabled stdio MCP unused so the sample can exercise RL-RUN-05.
+  // URL transports are not observable by the probe and cannot trigger it.
+  const stdioMcps = enabledMcps.filter((item) => item.transport === 'stdio');
+  const unusedMcp =
+    stdioMcps.length > 0
+      ? stdioMcps[stdioMcps.length - 1]
+      : enabledMcps.length > 1
+        ? enabledMcps[enabledMcps.length - 1]
+        : undefined;
+  const usedMcps = enabledMcps.filter((item) => item !== unusedMcp);
   const staticTokens = input.baseline.contextTax.totalEstimatedStartupTokens;
 
   const usedIds = new Set<string>([

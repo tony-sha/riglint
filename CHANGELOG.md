@@ -2,6 +2,20 @@
 
 All notable changes to `riglint` are documented in this file.
 
+## [0.2.0] - 2026-12-23
+
+### Added
+- **MCP measurement probe & static/effective backfill (`probe mcp`, `--measurements`, `src/analyze/measurements.ts`, `src/types/measurements.ts`, `src/mcp/tools.ts`)**: Probes stdio MCP servers for tool schemas, writes schema-versioned measurement records, and backfills per-server effective Context Tax and scores while preserving `staticMcpTokens`, `staticTotalStartupTokens`, `staticTotal`, and `staticGrade` baselines across terminal, Markdown, HTML, SVG, JSON, SARIF, Playground, i18n, and MCP tools.
+- **Claude Code transcript adapter (`adapter claude-transcript`)**: Parses Claude Code JSONL session transcripts into the runtime trace protocol with strict input caps, safe synthetic fixtures, and documented privacy caveats.
+- **Report scan-truncation signal (`incompleteScan`, `scoreLowerBound`, `scoreIncomplete`, `uniqueSkillsLowerBound`, `uniqueSkillsIncomplete`)**: Surfaces lower-bound semantics consistently across CLI, formatters, HTML, SARIF, MCP compaction (including the 300 B tiny fallback), and i18n so truncated scans are never presented as complete.
+- **MCP probe diagnostics (`probe mcp`)**: Adds bounded, redacted failure diagnostics (`failureCode` enum, `failureStage`, `exitCode`, `exitSignal`, `stdoutNonJson`, `stdoutPreview`, `stderrSummary`) while keeping measurement output free of raw command/args/env/URL/path text.
+- **Nested YAML metadata hardening (`src/utils/frontmatter.ts`)**: Correctly parses nested mappings and lists in skill/frontmatter metadata and rejects malformed or oversized structures.
+
+### Changed
+- **Symlink-aware discovery dedupe (`src/discover/scanner.ts`)**: Deduplicates skills and instructions by canonical real path, preserves ignore rules and documented project exceptions, and reports skipped symlink escapes and oversized files as scan metadata.
+- **MCP response compaction**: Normal 18 KiB compaction trims only top-level arrays and preserves full `mcpMeasurement.servers`; full and tiny fallbacks retain scan lower-bound markers ahead of lower-priority measurement fields.
+- **Hardened redaction (`src/utils/redact.ts`)**: Expanded secret, credential, home-directory, URL, and path redaction while preserving numeric/enum measurement fields and deep-copy isolation.
+
 ## [0.1.1] - 2026-12-22
 
 ### Added

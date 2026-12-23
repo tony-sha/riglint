@@ -3,6 +3,23 @@
 import { homedir } from 'node:os';
 import * as path from 'node:path';
 import type { AgentId, AssetScope } from '../types/index.js';
+import {
+  IGNORED_DIR_PREFIXES,
+  IGNORED_PROJECT_DIRS,
+  compareCodeUnit,
+  isIgnoredArtifactPath,
+  isIgnoredProjectDir,
+  toPosixPath,
+} from '../utils/ignore.js';
+
+export {
+  IGNORED_DIR_PREFIXES,
+  IGNORED_PROJECT_DIRS,
+  compareCodeUnit,
+  isIgnoredArtifactPath,
+  isIgnoredProjectDir,
+  toPosixPath,
+};
 
 export const ALL_AGENT_IDS: readonly AgentId[] = [
   'agents',
@@ -15,26 +32,6 @@ export const ALL_AGENT_IDS: readonly AgentId[] = [
   'pi',
   'windsurf',
 ];
-
-export const IGNORED_PROJECT_DIRS: readonly string[] = [
-  'node_modules',
-  '.git',
-  'dist',
-  'dist-server',
-  'build',
-  '.next',
-  '.nuxt',
-  'coverage',
-  'target',
-  'vendor',
-  '.venv',
-  '__pycache__',
-  '.orca/workspaces',
-];
-
-export const IGNORED_DIR_PREFIXES: readonly string[] = IGNORED_PROJECT_DIRS.map((d) => `${d}/`).sort(
-  compareCodeUnit,
-);
 
 export type McpConfigFormat =
   | 'mcp-json'
@@ -79,14 +76,6 @@ export interface ResolvedConfigDirs {
   homeDir: string;
   claudeConfigDir: string;
   codexHome: string;
-}
-
-export function compareCodeUnit(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-export function toPosixPath(p: string): string {
-  return p.replace(/\\/g, '/');
 }
 
 export function normalizeForCompare(p: string): string {
@@ -167,18 +156,6 @@ export function isContainedInRoot(rootReal: string, candidateReal: string): bool
     return false;
   }
   return true;
-}
-
-export function isIgnoredProjectDir(relPosixPath: string): boolean {
-  const clean = toPosixPath(relPosixPath).replace(/^\/+|\/+$/g, '');
-  if (!clean) return false;
-  for (let i = 0; i < IGNORED_PROJECT_DIRS.length; i++) {
-    const dir = IGNORED_PROJECT_DIRS[i];
-    if (clean === dir || clean.startsWith(`${dir}/`)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 const SENSITIVE_EXACT_NAMES = new Set([

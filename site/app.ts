@@ -5,7 +5,6 @@ import {
   auditInventory,
   computeBaselineFingerprint,
   estimateTokens,
-  getPresetInventory,
   parseTraceText,
   parseFrontmatter,
   redactTraceReport,
@@ -19,20 +18,24 @@ import {
   type InstructionFile,
   type LocaleOption,
   type McpServerRecord,
-  type PresetName,
   type RigInventory,
   type RigLintReport,
   type RigLintTraceReport,
   type SkillRecord,
 } from './riglint.bundle.js';
 import { buildTraceSample, type TracePresetName } from './trace-samples.js';
+import {
+  getPlaygroundPresetInventory,
+  type PlaygroundPreset,
+} from './playground-presets.js';
+import { formatPlaygroundMetrics } from './playground-state.js';
 
 type TabKey = 'CLAUDE.md' | 'AGENTS.md' | 'SKILL.md' | '.mcp.json';
 type PlaygroundMode = 'static' | 'trace';
 
 interface PlaygroundState {
   mode: PlaygroundMode;
-  preset: PresetName;
+  preset: PlaygroundPreset;
   tracePreset: TracePresetName;
   activeTab: TabKey;
   theme: 'light' | 'dark';
@@ -306,8 +309,8 @@ function applyVirtualFilesToInventory(state: PlaygroundState): {
 }
 
 function initPlayground(): void {
-  const initialPreset: PresetName = 'bloated-monorepo';
-  const baseInventory = getPresetInventory(initialPreset);
+  const initialPreset: PlaygroundPreset = 'bloated-monorepo';
+  const baseInventory = getPlaygroundPresetInventory(initialPreset);
   const loaded = loadPresetFiles(baseInventory);
 
   const state: PlaygroundState = {
@@ -452,7 +455,7 @@ function initPlayground(): void {
     const baseline = auditInventory(inventory, {
       lang: state.lang,
       generatedAt: null,
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     return {
       inventory,
@@ -493,7 +496,7 @@ function initPlayground(): void {
     const rawReport = auditInventory(inventory, {
       lang: state.lang,
       generatedAt: null,
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     const report = redactReport(rawReport);
     const reportLocale = report.locale ?? 'en';
@@ -516,16 +519,36 @@ function initPlayground(): void {
       0,
     );
 
-    metricScore.textContent = `${report.score.total}/100`;
-    metricGrade.textContent = report.score.grade;
+    const metricCopy = formatPlaygroundMetrics(report, reportLocale);
+    metricScore.textContent = metricCopy.score;
+    metricScore.dataset.incomplete = metricCopy.scanIncomplete ? 'true' : 'false';
+    metricGrade.textContent = metricCopy.grade;
     metricGrade.dataset.grade = report.score.grade;
+    metricGrade.dataset.incomplete = metricCopy.scanIncomplete ? 'true' : 'false';
     metricIssues.textContent = `${report.summary.errors} errors · ${report.summary.warnings} warnings · ${report.summary.infos} info`;
-    metricStartup.textContent = `${formatInt(report.contextTax.totalEstimatedStartupTokens)} tok`;
-    metricSplit.textContent = `${formatInt(report.contextTax.measuredStartupTokens)} measured + ${formatInt(report.contextTax.estimatedMcpTokens)} est. MCP`;
+    const measurement = report.contextTax.mcpMeasurement;
+    const effectiveTotal =
+      measurement !== undefined && report.contextTax.effectiveTotalStartupTokens !== undefined
+        ? report.contextTax.effectiveTotalStartupTokens
+        : report.contextTax.totalEstimatedStartupTokens;
+    const effectiveMcp =
+      measurement !== undefined && report.contextTax.effectiveMcpTokens !== undefined
+        ? report.contextTax.effectiveMcpTokens
+        : report.contextTax.estimatedMcpTokens;
+    metricStartup.textContent = `${formatInt(effectiveTotal)} tok`;
+    if (measurement !== undefined) {
+      metricSplit.textContent = `${formatInt(report.contextTax.measuredStartupTokens)} measured + ${formatInt(effectiveMcp)} MCP (${formatInt(measurement.measuredMcpTokens)} measured + ${formatInt(measurement.estimatedUnmeasuredMcpTokens)} est.)`;
+    } else {
+      metricSplit.textContent = `${formatInt(report.contextTax.measuredStartupTokens)} measured + ${formatInt(report.contextTax.estimatedMcpTokens)} est. MCP`;
+    }
     metricReclaim.textContent = `${formatInt(reclaimable)} tok`;
-    metricPct.textContent = `${report.contextTax.pctOf200k}% of 200k · ${report.contextTax.pctOf128k}% of 128k`;
+    if (measurement !== undefined) {
+      metricPct.textContent = `${measurement.effectivePctOf200k}% of 200k · ${measurement.effectivePctOf128k}% of 128k · coverage ${measurement.coverage} (${measurement.measuredServers}/${measurement.enabledServers} measured) · static ${formatInt(measurement.staticTotalStartupTokens)} tok`;
+    } else {
+      metricPct.textContent = `${report.contextTax.pctOf200k}% of 200k · ${report.contextTax.pctOf128k}% of 128k`;
+    }
     metricCollisions.textContent = `${report.collisions.length} pair${report.collisions.length === 1 ? '' : 's'}`;
-    metricSkills.textContent = `${report.summary.uniqueSkills} unique / ${report.summary.skills} total skills`;
+    metricSkills.textContent = metricCopy.skills;
 
     renderDietPlan(report);
     staticIframe.srcdoc = html;
@@ -618,9 +641,9 @@ function initPlayground(): void {
     }, 150);
   }
 
-  function switchPreset(preset: PresetName): void {
+  function switchPreset(preset: PlaygroundPreset): void {
     state.preset = preset;
-    state.baseInventory = getPresetInventory(preset);
+    state.baseInventory = getPlaygroundPresetInventory(preset);
     const next = loadPresetFiles(state.baseInventory);
     state.files = next.files;
     state.editableSkillIndex = next.editableSkillIndex;
@@ -704,7 +727,7 @@ function initPlayground(): void {
 
   document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const preset = btn.dataset.preset as PresetName | undefined;
+      const preset = btn.dataset.preset as PlaygroundPreset | undefined;
       if (preset) switchPreset(preset);
     });
   });

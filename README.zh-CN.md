@@ -73,7 +73,7 @@ riglint 生成单文件、严格 CSP 锁定的 HTML 报告，内置 3 张纯 SVG
 | `RL-RUN-02` | 两个具有静态冲突关系的不同规范技能组在同一轮次内同时激活。 |
 | `RL-RUN-03` | MCP 服务启动失败或工具调用失败。 |
 | `RL-RUN-04` | MCP 启动或工具调用耗时达到配置的警告或错误阈值。 |
-| `RL-RUN-05` | 已启用的 MCP 服务在所有完整匹配会话中均无启动或调用事件。 |
+| `RL-RUN-05` | 已启用且可启动（command 非空）的 stdio MCP 服务在所有完整匹配会话中均无启动或调用事件（HTTP/SSE/unknown 等不可观测 transport 与不可启动或 command 为空白的 stdio 记录不参与）。 |
 | `RL-RUN-06` | 运行时启动 token 偏离静态上下文税估算，超过配置阈值。 |
 
 ---
@@ -92,12 +92,13 @@ riglint manifest [dir] [--out <path>]   # 输出或原子写入确定性基线 m
 riglint mcp-proxy --server <name> --trace <file> -- <cmd> [args...]  # 透明转发并记录 stdio MCP 会话
 riglint hook claude-code --trace <file> # Claude Code hook 适配器（stdin 读取 JSON）
 riglint adapter codex-exec --trace <file> [--input <file>]           # Codex exec JSONL 适配器
+riglint adapter claude-transcript --trace <file> [--input <file|->]  # Claude Code transcript JSONL 适配器
 riglint trace-watch <trace.jsonl> [dir] # 持续监听并重新分析增长的轨迹文件
-riglint probe mcp <server-name> [dir]   # 显式执行 MCP 初始化与 tools/list 探针
+riglint probe mcp <server-name> [dir] [--measurements-out <file>]  # 显式执行 MCP 初始化与 tools/list 探针
 riglint probe skill <skill-name> [dir]  # 显式读取 Skill 元数据探针（不执行脚本）
 ```
 
-常用参数：`--project-only` / `--no-global`、`--global-only`、`--strict`、`--min-score <0-100>`、`--max-startup-tokens <n>`、`--json`、`--markdown`、`--sarif`、`--html <path>`、`--json-out <path>`、`--sarif-out <path>`、`--plan`、`--deterministic`、`--no-color`。
+常用参数：`--project-only` / `--no-global`、`--global-only`、`--strict`、`--min-score <0-100>`、`--max-startup-tokens <n>`、`--measurements <file>`、`--json`、`--markdown`、`--sarif`、`--html <path>`、`--json-out <path>`、`--sarif-out <path>`、`--plan`、`--deterministic`、`--no-color`。`--measurements <file>` 仅用于静态审计命令，用显式 `probe mcp` 实测结果回填估算。
 
 安全不变量：`--no-redact` 仅允许本地终端查看；只要与 `--html`、`--markdown`、`--sarif`、`--json`、`--json-out`、`--sarif-out`、`mcp` 或任一轨迹、适配器、watch 或探针命令组合，CLI 会立即以退出码 `1` 硬拒绝。
 
@@ -143,6 +144,9 @@ riglint hook claude-code --project . --trace .riglint/trace.jsonl < hook.json
 # 从 stdin 或文件读取 Codex exec JSONL 流
 codex exec --json "task" | riglint adapter codex-exec --project . --trace .riglint/trace.jsonl
 
+# 记录显式指定的 Claude Code transcript JSONL（文件或 stdin；绝不自动扫描 ~/.claude）
+riglint adapter claude-transcript --project . --trace .riglint/trace.jsonl --input session.jsonl
+
 # 监听持续增长的轨迹文件（--once 仅输出一次快照）
 riglint trace-watch .riglint/trace.jsonl . --once --json
 
@@ -152,19 +156,35 @@ riglint probe skill demo-skill . --json
 ```
 
 - **退出码**：成功为 `0`；固定错误码失败为 `1`，stderr 仅输出 `riglint: <CODE>`，不包含路径、原始参数、命令、URL 或工具内容。`trace-watch` 在 `--once`、达到 `--max-updates` 或被信号中断时退出 `0`。
-- **隐私**：轨迹与探针摘要只包含哈希后的 12 位十六进制 ID、计数、固定枚举与限幅耗时。所有轨迹、适配器、watch 与探针命令均拒绝 `--no-redact`。轨迹写入器拒绝对损坏或半行轨迹追加。
-- **安全披露**：`mcp-proxy` 将子进程 stderr 原样转发（不写入轨迹）。`probe mcp` 会启动配置的本地 MCP 命令并仅跳过 `tools/call`，服务端进程自身可能访问网络。探针的 `configHash` 只绑定 `command`/`args`/URL 的 origin+path，不覆盖 `env`/`cwd`，因此扫描后仅修改这两项不会被发现。`trace-watch` 的静态基线只在启动时扫描一次，运行期间不刷新，需重启刷新。无 duration 字段的 Codex JSONL 回放耗时近似为 0。`probe skill` 只读取内存中的元数据，绝不执行脚本。
+- **隐私**：轨迹与探针摘要只包含哈希后的 12 位十六进制 ID、计数、固定枚举与限幅耗时。`probe mcp` 失败输出会附带固定的阶段/原因/退出诊断、计数与分类、总长度最多 160 个 Unicode 码点（截断含尾部 `...`）且经固定占位符脱敏的有界 stdout 预览（绝不写入轨迹），以及固定的 stderr 摘要；绝不输出原始 stderr。脱敏属于尽力而为的启发式规则，无法保证移除所有密钥；请避免向服务端 stdout/stderr 输出密钥，不要将预览视为完整净化器。所有轨迹、适配器、watch 与探针命令均拒绝 `--no-redact`。轨迹写入器拒绝对损坏或半行轨迹追加。
+- **安全披露**：`mcp-proxy` 将子进程 stderr 原样转发（不写入轨迹）。`probe mcp` 会启动配置的本地 MCP 命令并仅跳过 `tools/call`，服务端进程自身可能访问网络。`probe mcp` 严格按 MCP 协议版本 `2025-03-26` 协商（服务端返回其他版本会以 `version_mismatch` 失败，返回中省略版本字段则可接受），并在 JSON/TOML 中接受大小写不敏感、去除首尾空白后的 transport 别名 `stdio`/`local`、`http`/`streamable-http`/`streamable_http`/`remote` 与 `sse`（显式 transport 优先于 `command`/`url`），同时保持既有固定 CLI 错误码/退出码契约（探针运行失败退出 `1` 并在 stdout/JSON 输出 `ok: false`；配置/用法错误退出 `1` 且 stderr 仅输出 `riglint: <CODE>`）。探针的 `configHash` 只绑定 `command`/`args`/URL 的 origin+path，不覆盖 `env`/`cwd`，因此扫描后仅修改这两项不会被发现。`trace-watch` 的静态基线只在启动时扫描一次，运行期间不刷新，需重启刷新。无 duration 字段的 Codex JSONL 回放耗时近似为 0。`adapter claude-transcript` 仅映射已知 Claude Code JSONL `tool_use`/`tool_result` 结构，未知新结构行会被忽略并可能导致会话不完整；不推断启动 token（RL-RUN-06 保持跳过）；不将 sidechain 轮次并入主轮次；v1 不对重复导入做幂等去重。`probe skill` 只读取内存中的元数据，绝不执行脚本。
 
 Claude Code hooks 配置、代理包装、管道示例、错误码与完整隐私披露见 [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters.md)。
 
 ---
 
+## MCP Schema 实测回填
+
+默认情况下，每个已启用的 MCP 服务按 1,800 个启动 token 估算。若希望使用真实的 `tools/list` schema token 数，可显式探测本地 stdio 服务并生成 measurement 文件，再传给静态审计：
+
+```bash
+riglint probe mcp example-server . --measurements-out .riglint/mcp-measurements.json
+riglint scan . --measurements .riglint/mcp-measurements.json --html report.html
+```
+
+- **Measurement 文件**：有界本地 JSON，最大 1 MiB / 1,000 条记录，严格 UTF-8。每条记录仅包含 `serverRef`（12 位小写十六进制）、`configHash`（64 位小写十六进制）、`transport`（`stdio` · `http` · `sse` · `unknown`）、`ok`、`toolCount`（0..10,000）、`schemaTokenEstimate`（0..5,000,000）、`tokenEstimatorVersion`、可选 `probedAt`（ISO 8601），失败记录附带固定 `failureCode`（`timeout` · `spawn_error` · `protocol_error` · `tool_error` · `unsupported_transport` · `unknown`）。绝不保存原始服务名、命令、参数、env、URL、路径、工具名或错误消息；未知字段一律忽略。非法 JSON、超大文件、符号链接与非常规文件返回固定 `MEASUREMENTS_*` 错误码，不回显路径或内容。
+- **Probe 工作流**：`probe mcp <server> --measurements-out <file>` 仅在用户显式执行时启动配置的 stdio 服务，执行 `initialize` + `tools/list`（不执行 `tools/call`），并原子写入或合并记录（同一 `serverRef` 替换、按 `serverRef` 排序、权限 `0600`）。失败探针也会写入 0 token 记录与固定 `failureCode`。已存在的目标文件会在启动任何子进程前完成校验。未提供 `--measurements-out` 时不写文件。HTTP/SSE 服务不会被探测，始终使用静态估算。
+- **Static 与 effective 语义**：仅当 `serverRef`、`configHash`、`transport: stdio` 与当前 `tokenEstimatorVersion` 全部匹配且 `ok` 为 `true` 时才回填；重复冲突记录取最新 `probedAt`，时间缺失或相同冲突则标记为 ambiguous。其余服务继续使用静态估算（`1,800` 或自定义假设）。报告展示 effective MCP tokens（实测 + 未测估算）与 effective 启动总量（实测指令/技能 + effective MCP），同时保留静态字段（`estimatedMcpTokens`、`totalEstimatedStartupTokens`）与静态评分基线（`staticTotal` / `staticGrade`）。覆盖率（coverage）为 `complete`、`partial` 或 `none`。`RL-TAX-01` 按 effective 总量判定，`RL-TAX-04` 触发条件仍按启用数量计算。
+- **与 Trace 的关系**：measurements 只作用于静态审计、评分与报告。`riglint trace` 拒绝 `--measurements`，轨迹基线指纹保持纯静态，`RL-RUN-06` 仍将运行时启动 token 与静态估算比较。默认审计绝不探测 MCP、读取隐式缓存或访问网络。
+
+---
+
 ## 隐私与安全架构
 
-- **默认只读**：静态审计、`manifest`、`trace`、`trace-watch`、`hook`、`adapter codex-exec` 与 `probe skill` 绝不修改用户文件、执行脚本或发起网络请求。只有在显式调用相应命令时才会启动子进程：`mcp-proxy` 运行 `--` 后的命令，`probe mcp` 启动配置的本地 MCP 服务（仅执行 `initialize` + `tools/list`；服务端进程自身可能使用网络）。riglint 自身不发起任何网络请求。`probe skill` 绝不执行 Skill 脚本。
+- **默认只读**：静态审计、`manifest`、`trace`、`trace-watch`、`hook`、`adapter codex-exec`、`adapter claude-transcript` 与 `probe skill` 绝不修改用户文件、执行脚本或发起网络请求。只有在显式调用相应命令时才会启动子进程：`mcp-proxy` 运行 `--` 后的命令，`probe mcp` 启动配置的本地 MCP 服务（仅执行 `initialize` + `tools/list`；服务端进程自身可能使用网络）。riglint 自身不发起任何网络请求。`probe skill` 绝不执行 Skill 脚本。
 - **白名单 MCP 解析**：原始 `env`、`headers`、`oauth`、`args`、`url`、`history`、`userID`、`email` 绝不进入内存数据结构或报告。
 - **敏感路径黑名单**：跳过 `.env*`、私钥、`.npmrc`、`credentials.json`、`~/.ssh`、`~/.aws` 等敏感文件。
-- **默认脱敏**：所有 HTML / Markdown / SARIF / JSON / MCP / Pi 输出默认脱敏家目录路径、URL 用户信息、Webhook、JWT、PEM 与各类 API Key 前缀。
+- **默认脱敏（尽力而为）**：所有 HTML / Markdown / SARIF / JSON / MCP / Pi 输出默认脱敏家目录路径、URL 用户信息、Webhook、JWT、PEM 与各类 API Key 前缀。基于规则的脱敏属于启发式手段，无法保证移除所有密钥；请勿在提示词/配置中放置密钥，也不要将输出或预览视为完整净化器。
 - **Fail-Closed 导出沙箱**：MCP 与 Pi 仅在显式配置 `--output-dir` / `RIGLINT_OUTPUT_DIR` 后允许写盘，并在创建目录前完成扩展名白名单、10 MiB UTF-8 字节上限、符号链接（`O_NOFOLLOW`）、NTFS ADS 及路径逃逸校验。
 
 ---

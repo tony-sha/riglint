@@ -2,9 +2,11 @@ import { detectInventoryLocale, getRuleI18n, getScopeLabel } from '../i18n/index
 import { RULE_METADATA } from '../types/index.js';
 import type { AgentId, AssetScope, DriftMatrixRow, Finding, McpServerRecord, ReportLocale, RigInventory, SkillRecord } from '../types/index.js';
 import { shortHash } from '../utils/index.js';
+import { isIgnoredArtifactPath } from '../utils/ignore.js';
 
 const MAX_MESSAGE_LEN = 320;
 const MAX_EVIDENCE_LEN = 240;
+const MAX_AGGREGATE_SAMPLES = 5;
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const IGNORED_META_FILES = new Set<string>(['readme.md', 'license', '.gitkeep', '__init__.py', '.ds_store']);
@@ -202,8 +204,12 @@ export function analyzeSkillsAndDrift(inventory: RigInventory, localeArg?: Repor
     }
 
     // RL-SKL-03: orphan files in references/ or scripts/
+    // Aggregate per skill so large bundles produce one summary finding instead
+    // of flooding the report with per-file entries.
     const body = skill.bodyContent || '';
+    const unreferenced: string[] = [];
     for (const bf of skill.bundleFiles) {
+      if (isIgnoredArtifactPath(bf.relPath)) continue;
       const isRefOrScript =
         bf.kind === 'reference' ||
         bf.kind === 'script' ||
@@ -214,26 +220,64 @@ export function analyzeSkillsAndDrift(inventory: RigInventory, localeArg?: Repor
       if (IGNORED_META_FILES.has(base.toLowerCase())) continue;
 
       const referenced = body.includes(bf.relPath) || (base.length > 0 && body.includes(base));
-      if (!referenced) {
-        const meta = RULE_METADATA['RL-SKL-03'];
-        const i18n = getRuleI18n('RL-SKL-03', locale);
+      if (!referenced) unreferenced.push(bf.relPath);
+    }
+    if (unreferenced.length > 0) {
+      unreferenced.sort(cmpStr);
+      const meta = RULE_METADATA['RL-SKL-03'];
+      const i18n = getRuleI18n('RL-SKL-03', locale);
+      const locationPath = (relPath: string): string =>
+        skill.skillDirPath ? `${skill.skillDirPath}/${relPath}` : relPath;
+      if (unreferenced.length === 1) {
+        const relPath = unreferenced[0];
         findings.push({
-          id: shortHash(`RL-SKL-03:${skill.path}:${bf.relPath}`),
+          id: shortHash(`RL-SKL-03:${skill.path}:${relPath}`),
           ruleId: 'RL-SKL-03',
           pillar: meta.pillar,
           severity: 'info',
           title: i18n.title,
+          // Full path lives in locations only; message/evidence stay short so
+          // long paths are never clipped mid-segment in structured reports.
           message: clip(
             isZh
-              ? `技能 "${label}" 中的附属文件 "${bf.relPath}" 未在 SKILL.md 中引用。`
-              : `Bundled file "${bf.relPath}" inside skill "${label}" is not referenced in SKILL.md.`,
+              ? `技能 "${label}" 有 1 个未在 SKILL.md 中引用的附属文件。`
+              : `Skill "${label}" has 1 unreferenced bundled file not referenced in SKILL.md.`,
             MAX_MESSAGE_LEN,
           ),
-          locations: [{ path: `${skill.skillDirPath}/${bf.relPath}` }],
-          evidence: clip(`unreferenced: ${bf.relPath}`, MAX_EVIDENCE_LEN),
+          locations: [{ path: locationPath(relPath) }],
+          evidence: 'unreferenced (1)',
           suggestion: i18n.remediationSummary,
           estimatedStartupTokensSaved: 0,
           estimatedOnDemandTokensSaved: 0,
+        });
+      } else {
+        const total = unreferenced.length;
+        const sampleRelPaths = unreferenced.slice(0, MAX_AGGREGATE_SAMPLES);
+        // Structured samples and locations share the same full paths; display
+        // layers truncate them by width without mutating report data.
+        const samples = sampleRelPaths.map(locationPath);
+        const omitted = total - samples.length;
+        // Keep representative paths in structured fields only; message and
+        // evidence carry counts so long paths are never cut mid-segment.
+        const message = isZh
+          ? `技能 "${label}" 有 ${total} 个未在 SKILL.md 中引用的附属文件（列出 ${samples.length} 个代表路径${omitted > 0 ? `，另有 ${omitted} 个未展示` : ''}）。`
+          : `Skill "${label}" has ${total} unreferenced bundled files (${samples.length} representative paths listed${omitted > 0 ? `, +${omitted} more` : ''}).`;
+        const evidence = `unreferenced (${total})${omitted > 0 ? `; +${omitted} more` : ''}`;
+        findings.push({
+          id: shortHash(
+            `RL-SKL-03:${skill.path}:aggregated:${total}:${sampleRelPaths.join('|')}`,
+          ),
+          ruleId: 'RL-SKL-03',
+          pillar: meta.pillar,
+          severity: 'info',
+          title: i18n.title,
+          message: clip(message, MAX_MESSAGE_LEN),
+          locations: samples.map((path) => ({ path })),
+          evidence: clip(evidence, MAX_EVIDENCE_LEN),
+          suggestion: i18n.remediationSummary,
+          estimatedStartupTokensSaved: 0,
+          estimatedOnDemandTokensSaved: 0,
+          aggregation: { total, samples, omitted },
         });
       }
     }

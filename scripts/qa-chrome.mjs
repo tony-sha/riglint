@@ -351,7 +351,7 @@ const locales = ['en', 'zh-CN'];
 const presetHtml = new Map();
 for (const locale of locales) {
   for (const name of presets) {
-    const report = redactReport(auditInventory(getPresetInventory(name), { lang: locale, generatedAt: null, toolVersion: '0.1.1' }));
+    const report = redactReport(auditInventory(getPresetInventory(name), { lang: locale, generatedAt: null, toolVersion: '0.2.0' }));
     const title = locale === 'zh-CN' ? `riglint 报告 — ${name}` : `riglint — ${name}`;
     presetHtml.set(`${locale}/${name}`, renderHtmlReport(report, { lang: locale, title, generatedAt: null, redact: false }));
   }
@@ -628,6 +628,109 @@ try {
       if (!enBackEval.result?.value) {
         failures.push(`${label}: Playground EN switch did not restore lang="en" iframe`);
       }
+
+      // Test the truncated-scan Playground preset (EN + zh-CN lower-bound copy, no layout overflow)
+      await ws.send('Runtime.evaluate', {
+        expression: `document.querySelector('[data-preset="truncated-scan"]')?.click()`,
+        returnByValue: true,
+      }, sessionId);
+      await new Promise((r) => setTimeout(r, 300));
+      const truncatedEnEval = await ws.send('Runtime.evaluate', {
+        expression: `(() => {
+          const scoreEl = document.getElementById('metric-score');
+          const gradeEl = document.getElementById('metric-grade');
+          const skillsEl = document.getElementById('metric-skills-count');
+          const card = scoreEl?.closest('.pg-metric-card');
+          const srcdoc = document.getElementById('report-frame')?.getAttribute('srcdoc') || '';
+          const cardRect = card?.getBoundingClientRect();
+          const scoreRect = scoreEl?.getBoundingClientRect();
+          const gradeRect = gradeEl?.getBoundingClientRect();
+          const overflow = document.documentElement.scrollWidth > window.innerWidth + 1
+            || Boolean(cardRect && scoreRect && scoreRect.right > cardRect.right + 1)
+            || Boolean(cardRect && gradeRect && gradeRect.right > cardRect.right + 1);
+          return {
+            score: scoreEl?.textContent || '',
+            grade: gradeEl?.textContent || '',
+            skills: skillsEl?.textContent || '',
+            srcdocHasLowerBound: srcdoc.includes('incomplete scan') && srcdoc.includes('INCOMPLETE'),
+            overflow,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            cspViolations: window.__cspViolations || [],
+          };
+        })()`,
+        returnByValue: true,
+      }, sessionId);
+      const truncatedEn = truncatedEnEval.result?.value || {};
+      if (
+        !truncatedEn.score?.includes('incomplete scan · lower bound') ||
+        !truncatedEn.grade?.includes('INCOMPLETE') ||
+        !truncatedEn.skills?.includes('(lower bound)') ||
+        !truncatedEn.skills?.includes('total skills') ||
+        !truncatedEn.srcdocHasLowerBound
+      ) {
+        failures.push(`${label}: Playground truncated EN metrics missing lower-bound copy (${JSON.stringify(truncatedEn)})`);
+      }
+      if (truncatedEn.overflow) {
+        failures.push(`${label}: Playground truncated EN layout overflow (${JSON.stringify(truncatedEn)})`);
+      }
+      if (truncatedEn.cspViolations?.length) {
+        failures.push(`${label}: CSP violations after truncated EN preset: ${truncatedEn.cspViolations.join('; ')}`);
+      }
+
+      await ws.send('Runtime.evaluate', {
+        expression: `document.querySelector('[data-lang="zh-CN"]')?.click()`,
+        returnByValue: true,
+      }, sessionId);
+      await new Promise((r) => setTimeout(r, 300));
+      const truncatedZhEval = await ws.send('Runtime.evaluate', {
+        expression: `(() => {
+          const scoreEl = document.getElementById('metric-score');
+          const gradeEl = document.getElementById('metric-grade');
+          const skillsEl = document.getElementById('metric-skills-count');
+          const card = scoreEl?.closest('.pg-metric-card');
+          const srcdoc = document.getElementById('report-frame')?.getAttribute('srcdoc') || '';
+          const cardRect = card?.getBoundingClientRect();
+          const scoreRect = scoreEl?.getBoundingClientRect();
+          const gradeRect = gradeEl?.getBoundingClientRect();
+          const overflow = document.documentElement.scrollWidth > window.innerWidth + 1
+            || Boolean(cardRect && scoreRect && scoreRect.right > cardRect.right + 1)
+            || Boolean(cardRect && gradeRect && gradeRect.right > cardRect.right + 1);
+          return {
+            score: scoreEl?.textContent || '',
+            grade: gradeEl?.textContent || '',
+            skills: skillsEl?.textContent || '',
+            srcdocHasLowerBound: srcdoc.includes('不完整扫描') && srcdoc.includes('下界') && srcdoc.includes('不完整'),
+            overflow,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            cspViolations: window.__cspViolations || [],
+          };
+        })()`,
+        returnByValue: true,
+      }, sessionId);
+      const truncatedZh = truncatedZhEval.result?.value || {};
+      if (
+        !truncatedZh.score?.includes('不完整扫描 · 下界') ||
+        !truncatedZh.grade?.includes('不完整') ||
+        !truncatedZh.skills?.includes('（下界）') ||
+        !truncatedZh.skills?.includes('个总技能') ||
+        !truncatedZh.srcdocHasLowerBound
+      ) {
+        failures.push(`${label}: Playground truncated zh-CN metrics missing lower-bound copy (${JSON.stringify(truncatedZh)})`);
+      }
+      if (truncatedZh.overflow) {
+        failures.push(`${label}: Playground truncated zh-CN layout overflow (${JSON.stringify(truncatedZh)})`);
+      }
+      if (truncatedZh.cspViolations?.length) {
+        failures.push(`${label}: CSP violations after truncated zh-CN preset: ${truncatedZh.cspViolations.join('; ')}`);
+      }
+
+      await ws.send('Runtime.evaluate', {
+        expression: `document.querySelector('[data-lang="en"]')?.click()`,
+        returnByValue: true,
+      }, sessionId);
+      await new Promise((r) => setTimeout(r, 250));
 
       // Test switching preset & verifying score updates
       await ws.send('Runtime.evaluate', {

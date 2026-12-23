@@ -221,6 +221,15 @@ export interface FindingLocation {
   endLine?: number;
 }
 
+export interface FindingAggregation {
+  /** Total number of underlying occurrences represented by this finding. */
+  total: number;
+  /** Bounded, deterministically ordered representative items. */
+  samples: string[];
+  /** Number of items omitted from samples (total - samples.length). */
+  omitted: number;
+}
+
 export interface Finding {
   id: string;                       // deterministic 12-char hex
   ruleId: RuleId;
@@ -233,6 +242,8 @@ export interface Finding {
   suggestion: string;
   estimatedStartupTokensSaved: number;   // always >= 0
   estimatedOnDemandTokensSaved: number;  // always >= 0
+  /** Present when multiple per-file results are summarized into one finding. */
+  aggregation?: FindingAggregation;
 }
 
 export interface CollisionPair {

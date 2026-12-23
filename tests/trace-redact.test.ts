@@ -39,7 +39,7 @@ function zeroDrops(): Record<TraceDropReason, number> {
 function makeBaseline(): RigLintReport {
   return {
     schemaVersion: '1.0',
-    toolVersion: '0.1.1',
+    toolVersion: '0.2.0',
     generatedAt: null,
     redacted: false,
     locale: 'zh-CN',
@@ -50,6 +50,8 @@ function makeBaseline(): RigLintReport {
       uniqueSkills: 1,
       mcpServers: 1,
       enabledMcpServers: 1,
+      uniqueSkillsLowerBound: true,
+      uniqueSkillsIncomplete: true,
       errors: 0,
       warnings: 1,
       infos: 0,
@@ -57,6 +59,8 @@ function makeBaseline(): RigLintReport {
     score: {
       total: 100,
       grade: 'A',
+      lowerBound: true,
+      incomplete: true,
       pillars: {
         'context-budget': { score: 25, max: 25, deductions: 0 },
         'trigger-clarity': { score: 25, max: 25, deductions: 0 },
@@ -98,6 +102,11 @@ function makeBaseline(): RigLintReport {
         suggestion: 'Suggestion /Users/alice/suggestion',
         estimatedStartupTokensSaved: 10,
         estimatedOnDemandTokensSaved: 20,
+        aggregation: {
+          total: 6,
+          samples: ['/Users/alice/agg/a.md', '/opt/customhome/agg/b.md'],
+          omitted: 4,
+        },
       },
     ],
     collisions: [
@@ -310,7 +319,7 @@ function makeRuntime(): RigRuntimeReport {
 function makeTraceReport(): RigLintTraceReport {
   return {
     schemaVersion: '1.0',
-    toolVersion: '0.1.1',
+    toolVersion: '0.2.0',
     redacted: false,
     baseline: makeBaseline(),
     runtime: makeRuntime(),
@@ -332,7 +341,7 @@ describe('redactTraceReport', () => {
 
     expect(redacted.redacted).toBe(true);
     expect(redacted.schemaVersion).toBe('1.0');
-    expect(redacted.toolVersion).toBe('0.1.1');
+    expect(redacted.toolVersion).toBe('0.2.0');
 
     // Baseline is delegated to existing redactReport.
     expect(redacted.baseline.redacted).toBe(true);
@@ -347,6 +356,16 @@ describe('redactTraceReport', () => {
     ]);
     expect(baselineFinding.evidence).toBe('Evidence ~/evidence');
     expect(baselineFinding.suggestion).toBe('Suggestion ~/suggestion');
+    expect(baselineFinding.aggregation).toEqual({
+      total: 6,
+      samples: ['~/agg/a.md', '/opt/customhome/agg/b.md'],
+      omitted: 4,
+    });
+    expect(redacted.baseline.score.lowerBound).toBe(true);
+    expect(redacted.baseline.score.incomplete).toBe(true);
+    expect(redacted.baseline.summary.uniqueSkillsLowerBound).toBe(true);
+    expect(redacted.baseline.summary.uniqueSkillsIncomplete).toBe(true);
+    expect(redacted.baseline.scanMeta.scanTruncated).toBe(true);
     expect(redacted.baseline.collisions[0]).toMatchObject({
       skillA: '~/skills/a',
       skillB: '/opt/customhome/skills/b',

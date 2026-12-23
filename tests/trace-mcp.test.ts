@@ -237,14 +237,35 @@ describe('trace envelope compaction', () => {
 
   it('keeps payloads under 18 KiB and preserves a head prefix', () => {
     const report = makeLargeTraceReport();
+    report.baseline.score = {
+      ...report.baseline.score,
+      lowerBound: true,
+      incomplete: true,
+    };
+    report.baseline.summary = {
+      ...report.baseline.summary,
+      uniqueSkillsLowerBound: true,
+      uniqueSkillsIncomplete: true,
+    };
+    report.baseline.scanMeta = { ...report.baseline.scanMeta, scanTruncated: true };
     const text = compactToolPayload(report as unknown as Record<string, unknown>, MAX_TOOL_RESPONSE_BYTES);
     expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(MAX_TOOL_RESPONSE_BYTES);
     const parsed = JSON.parse(text) as {
+      baseline: {
+        score: { lowerBound?: boolean; incomplete?: boolean };
+        summary: { uniqueSkillsLowerBound?: boolean; uniqueSkillsIncomplete?: boolean };
+        scanMeta: { scanTruncated: boolean };
+      };
       runtime: { findings: Array<{ id: string }>; compacted: boolean; totals: unknown };
     };
     expect(parsed.runtime.compacted).toBe(true);
     expect(parsed.runtime.totals).toBeDefined();
     expect(parsed.runtime.findings.length).toBeLessThan(200);
+    expect(parsed.baseline.score.lowerBound).toBe(true);
+    expect(parsed.baseline.score.incomplete).toBe(true);
+    expect(parsed.baseline.summary.uniqueSkillsLowerBound).toBe(true);
+    expect(parsed.baseline.summary.uniqueSkillsIncomplete).toBe(true);
+    expect(parsed.baseline.scanMeta.scanTruncated).toBe(true);
   });
 
   it('keeps the head of an array after a single halving', () => {
@@ -299,13 +320,42 @@ describe('trace envelope compaction', () => {
 
   it('falls back to the fixed tiny envelope when all arrays drain', () => {
     const report = makeLargeTraceReport();
-    const text = compactToolPayload(report as unknown as Record<string, unknown>, 300);
+    report.baseline.score = {
+      ...report.baseline.score,
+      lowerBound: true,
+      incomplete: true,
+    };
+    report.baseline.summary = {
+      ...report.baseline.summary,
+      uniqueSkillsLowerBound: true,
+      uniqueSkillsIncomplete: true,
+    };
+    report.baseline.scanMeta = { ...report.baseline.scanMeta, scanTruncated: true };
+    const payload = {
+      ...report,
+      incompleteScan: true,
+      scoreLowerBound: true,
+      scoreIncomplete: true,
+      uniqueSkillsLowerBound: true,
+      uniqueSkillsIncomplete: true,
+    };
+    const text = compactToolPayload(payload as unknown as Record<string, unknown>, 300);
     const parsed = JSON.parse(text) as {
       truncated: boolean;
       schemaVersion: string;
       toolVersion: string;
       redacted: boolean;
-      baseline: { summary: unknown; score: unknown; scanMeta: unknown; findings?: unknown };
+      incompleteScan?: boolean;
+      scoreLowerBound?: boolean;
+      scoreIncomplete?: boolean;
+      uniqueSkillsLowerBound?: boolean;
+      uniqueSkillsIncomplete?: boolean;
+      baseline: {
+        summary: { uniqueSkillsLowerBound?: boolean; uniqueSkillsIncomplete?: boolean };
+        score: { lowerBound?: boolean; incomplete?: boolean };
+        scanMeta: { scanTruncated: boolean };
+        findings?: unknown;
+      };
       runtime: {
         traceMeta: unknown;
         eventCounts: unknown;
@@ -318,8 +368,18 @@ describe('trace envelope compaction', () => {
     };
     expect(parsed.truncated).toBe(true);
     expect(parsed.schemaVersion).toBe('1.0');
-    expect(parsed.toolVersion).toBe('0.1.1');
+    expect(parsed.toolVersion).toBe('0.2.0');
     expect(parsed.redacted).toBe(true);
+    expect(parsed.incompleteScan).toBe(true);
+    expect(parsed.scoreLowerBound).toBe(true);
+    expect(parsed.scoreIncomplete).toBe(true);
+    expect(parsed.uniqueSkillsLowerBound).toBe(true);
+    expect(parsed.uniqueSkillsIncomplete).toBe(true);
+    expect(parsed.baseline.score.lowerBound).toBe(true);
+    expect(parsed.baseline.score.incomplete).toBe(true);
+    expect(parsed.baseline.summary.uniqueSkillsLowerBound).toBe(true);
+    expect(parsed.baseline.summary.uniqueSkillsIncomplete).toBe(true);
+    expect(parsed.baseline.scanMeta.scanTruncated).toBe(true);
     expect(Object.keys(parsed.baseline).sort()).toEqual(['scanMeta', 'score', 'summary']);
     expect(Object.keys(parsed.runtime).sort()).toEqual([
       'compacted',

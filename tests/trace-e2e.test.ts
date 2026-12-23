@@ -283,7 +283,7 @@ beforeAll(() => {
   baseline = auditInventory(baselineInventory, {
     lang: 'en',
     generatedAt: null,
-    toolVersion: '0.1.1',
+    toolVersion: '0.2.0',
   });
 
   expect(baseline.collisions.some((pair) =>
@@ -931,7 +931,7 @@ describe('MCP riglint_runtime_trace real chain', () => {
       cwd: projectDir,
       homeDir,
       env: env(),
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     const result = runtime.callTool('riglint_runtime_trace', {
       traceText: mainTraceText,
@@ -975,7 +975,7 @@ describe('MCP riglint_runtime_trace real chain', () => {
       cwd: projectDir,
       homeDir,
       env: env(),
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     const result = runtime.callTool('riglint_runtime_trace', {
       traceText: largeTraceText,
@@ -1213,7 +1213,7 @@ describe('static regression and public export contracts', () => {
       cwd: projectDir,
       homeDir,
       env: env(),
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     expect(runtime.tools).toHaveLength(5);
     expect(runtime.tools.slice(0, 4).map((t) => t.name)).toEqual([

@@ -21,6 +21,7 @@ function hasFlag(name) {
 const framingArg = readArg('--framing', 'auto');
 const initMode = readArg('--init-mode', 'ok');
 const callDelayMs = Math.max(0, Number(readArg('--call-delay-ms', '0')) || 0);
+const stdoutR2 = readArg('--stdout-r2', '');
 const stderrNotice = hasFlag('--stderr-notice');
 
 let responseMode = framingArg === 'content-length' || framingArg === 'ndjson' ? framingArg : 'ndjson';
@@ -218,6 +219,31 @@ function extractFrames() {
       // Ignore malformed requests.
     }
   }
+}
+
+if (stdoutR2) {
+  const custom = process.env.CUSTOM_VAR || '';
+  let line = '';
+  if (stdoutR2 === 'keys') {
+    line =
+      'openaiApiKey=openai_camel_secret myAccessToken=access_camel_secret ' +
+      'dbPassword=db_camel_secret password.raw=hunter2 secret123=abc';
+  } else if (stdoutR2 === 'env') {
+    line =
+      `DB_PASSWORD=${process.env.DB_PASSWORD || ''} MY_API_KEY=${process.env.MY_API_KEY || ''} ` +
+      `OPENAI_API_KEY=${process.env.OPENAI_API_KEY || ''}`;
+  } else if (stdoutR2 === 'suffix') {
+    line = `CUSTOM_VAR=${custom}=more CUSTOM_VAR=${custom}:tail`;
+  } else if (stdoutR2 === 'readable') {
+    line =
+      'package.json server.js index.html processRequestHandler ' +
+      'mcp_server_diagnostics supercalifragilisticexpialidocious token=abc&foo=bar';
+  } else if (stdoutR2 === 'edge') {
+    line =
+      'edge {\\"token\\":\\"escaped_secret\\"} [REDACTED]=bare_placeholder_secret ' +
+      '"[REDACTED]": "quoted_placeholder_secret"';
+  }
+  if (line) process.stdout.write(`${line}\n`);
 }
 
 process.stdin.on('data', (chunk) => {

@@ -45,7 +45,7 @@ describe('E2E integration, security boundaries & dogfooding', () => {
         const baseline = auditInventory(inventory, {
           lang: 'en',
           generatedAt: null,
-          toolVersion: '0.1.1',
+          toolVersion: '0.2.0',
         });
         const fingerprint = computeBaselineFingerprint(inventory);
         const build = (tracePreset: 'clean-matched' | 'mcp-incident' | 'mismatch-dropped') =>
@@ -84,7 +84,9 @@ describe('E2E integration, security boundaries & dogfooding', () => {
         const enabledMcps = inventory.mcpServers.filter(
           (server) => server.agent === primaryAgent && server.enabled,
         );
-        if (enabledMcps.length > 1) {
+        // The incident sample leaves one enabled stdio MCP unused. URL
+        // transports (http/sse) are not observable and must not trigger it.
+        if (enabledMcps.some((server) => server.transport === 'stdio')) {
           expect(ruleIds.has('RL-RUN-05')).toBe(true);
         }
 

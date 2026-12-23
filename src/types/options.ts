@@ -1,3 +1,5 @@
+import type { McpMeasurementRecord } from './measurements.js';
+
 export type ReportLocale = 'en' | 'zh-CN';
 export type LocaleOption = 'auto' | 'en' | 'zh-CN' | 'zh';
 
@@ -10,6 +12,7 @@ export interface AuditOptions {
   collisionErrorThreshold?: number;
   generatedAt?: string | null;
   toolVersion?: string;
+  mcpMeasurements?: McpMeasurementRecord[];
 }
 
 export interface RedactOptions {

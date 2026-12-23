@@ -12,6 +12,24 @@ export interface FramedMessage {
   json: unknown;
 }
 
+export type MalformedFrameKind = 'malformed_json' | 'framing';
+
+export interface MalformedFrameInfo {
+  kind: MalformedFrameKind;
+  raw: string;
+}
+
+export interface StdioFrameDecoderOptions {
+  /** Best-effort observer for the first undecodable stdout bytes. Never log raw values. */
+  onMalformedRaw?: (info: MalformedFrameInfo) => void;
+}
+
+const MAX_MALFORMED_RAW_CHARS = 4096;
+
+function malformedSnippet(buf: Buffer): string {
+  return buf.subarray(0, MAX_MALFORMED_RAW_CHARS).toString('utf8');
+}
+
 export class FramingError extends Error {
   readonly code: number;
   constructor(message: string, code = -32700) {
@@ -79,6 +97,26 @@ function looksLikeContentLengthPrefix(buf: Buffer): boolean {
 
 export class StdioFrameDecoder {
   private buffer: Buffer = Buffer.alloc(0);
+  private readonly options: StdioFrameDecoderOptions;
+
+  constructor(options: StdioFrameDecoderOptions = {}) {
+    this.options = options;
+  }
+
+  private reportMalformed(raw: string, kind: MalformedFrameKind): void {
+    if (!this.options.onMalformedRaw) return;
+    try {
+      this.options.onMalformedRaw({ kind, raw: raw.slice(0, MAX_MALFORMED_RAW_CHARS) });
+    } catch {
+      // Diagnostics must never affect decoding.
+    }
+  }
+
+  /** Bounded sample of currently buffered, not-yet-decoded bytes. */
+  pendingSample(maxChars = MAX_MALFORMED_RAW_CHARS): string {
+    const limit = Math.max(0, Math.min(maxChars, MAX_MALFORMED_RAW_CHARS));
+    return this.buffer.subarray(0, limit).toString('utf8');
+  }
 
   push(chunk: Buffer): FramedMessage[] {
     if (chunk.length === 0) return [];
@@ -100,7 +138,9 @@ export class StdioFrameDecoder {
         const term = findHeaderTerminator(this.buffer);
         if (!term) {
           if (this.buffer.length > 16 * 1024) {
+            const raw = malformedSnippet(this.buffer);
             this.buffer = Buffer.alloc(0);
+            this.reportMalformed(raw, 'framing');
             throw new FramingError('Header block exceeded 16 KiB limit', -32700);
           }
           break; // wait for more bytes
@@ -110,8 +150,10 @@ export class StdioFrameDecoder {
         try {
           contentLength = parseContentLengthHeader(headerStr);
         } catch (err) {
+          const raw = malformedSnippet(this.buffer);
           // Discard malformed frame header and rethrow
           this.buffer = this.buffer.subarray(term.index + term.length);
+          this.reportMalformed(raw, 'framing');
           throw err;
         }
         const bodyStart = term.index + term.length;
@@ -126,6 +168,7 @@ export class StdioFrameDecoder {
         try {
           json = JSON.parse(bodyText);
         } catch {
+          this.reportMalformed(bodyText, 'malformed_json');
           throw new FramingError('Malformed JSON payload in Content-Length frame', -32700);
         }
         messages.push({ mode: 'content-length', json });
@@ -136,13 +179,17 @@ export class StdioFrameDecoder {
       const nlIdx = this.buffer.indexOf(0x0a);
       if (nlIdx === -1) {
         if (this.buffer.length > MAX_FRAME_BYTES) {
+          const raw = malformedSnippet(this.buffer);
           this.buffer = Buffer.alloc(0);
+          this.reportMalformed(raw, 'framing');
           throw new FramingError(`NDJSON line exceeds maximum frame size of ${MAX_FRAME_BYTES} bytes`, -32600);
         }
         break;
       }
       if (nlIdx > MAX_FRAME_BYTES) {
+        const raw = malformedSnippet(this.buffer.subarray(0, nlIdx));
         this.buffer = this.buffer.subarray(nlIdx + 1);
+        this.reportMalformed(raw, 'framing');
         throw new FramingError(`NDJSON line exceeds maximum frame size of ${MAX_FRAME_BYTES} bytes`, -32600);
       }
       let lineBuf = this.buffer.subarray(0, nlIdx);
@@ -156,6 +203,7 @@ export class StdioFrameDecoder {
       try {
         json = JSON.parse(lineText);
       } catch {
+        this.reportMalformed(lineText, 'malformed_json');
         throw new FramingError('Malformed JSON payload in NDJSON line', -32700);
       }
       messages.push({ mode: 'ndjson', json });

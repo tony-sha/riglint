@@ -10,8 +10,80 @@ const PEM_CLOSED_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-
 const PEM_UNCLOSED_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/\s:@"'<>]+(?::[^/\s@"'<>]*)?@/g;
-const SENSITIVE_QUERY_RE =
-  /([?&](?:api_key|access_token|auth_token|token|sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|key|secret|password|client_secret)=)[^&#\s"'<>]+/gi;
+// Sensitive key names, including prefixed/suffixed snake_case forms,
+// camelCase boundaries (openaiApiKey, myAccessToken), dot/numeric suffixes
+// (password.raw, secret123), and short values. Candidate keys are validated
+// in JS so ordinary words such as "monkey" are not misclassified.
+const SENSITIVE_KEY_TOKENS = new Set([
+  'password',
+  'passwd',
+  'pwd',
+  'token',
+  'secret',
+  'credential',
+  'credentials',
+  'authorization',
+  'signature',
+  'sig',
+  'key',
+]);
+const SENSITIVE_KEY_JOINED = new Set([
+  'apikey',
+  'accesstoken',
+  'authtoken',
+  'refreshtoken',
+  'sessiontoken',
+  'idtoken',
+  'clientsecret',
+  'jwtsecret',
+  'secretkey',
+  'privatekey',
+]);
+const SENSITIVE_KEY_SUFFIXES = [
+  'password',
+  'passwd',
+  'credential',
+  'credentials',
+  'secret',
+  'token',
+  'authorization',
+  'signature',
+];
+
+function splitKeyNameTokens(rawKey: string): string[] {
+  const cleaned = rawKey.replace(/^\\?["']|\\?["']$/g, '');
+  if (!cleaned) return [];
+  const tokens: string[] = [];
+  const parts = cleaned.split(/[_.-]+/);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    const split = part
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .replace(/([A-Za-z])(\d)/g, '$1 $2')
+      .replace(/(\d)([A-Za-z])/g, '$1 $2')
+      .split(/\s+/);
+    for (let j = 0; j < split.length; j++) {
+      if (split[j]) tokens.push(split[j].toLowerCase());
+    }
+  }
+  return tokens;
+}
+
+export function isSensitiveKeyName(rawKey: string): boolean {
+  const tokens = splitKeyNameTokens(rawKey);
+  if (tokens.length === 0) return false;
+  for (let i = 0; i < tokens.length; i++) {
+    if (SENSITIVE_KEY_TOKENS.has(tokens[i])) return true;
+  }
+  const joined = tokens.join('');
+  if (SENSITIVE_KEY_JOINED.has(joined)) return true;
+  for (let i = 0; i < SENSITIVE_KEY_SUFFIXES.length; i++) {
+    if (joined.endsWith(SENSITIVE_KEY_SUFFIXES[i])) return true;
+  }
+  return false;
+}
 const SLACK_WEBHOOK_RE = /\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]+/g;
 const TELEGRAM_BOT_RE = /\/bot\d+:[A-Za-z0-9_-]{8,}(?=\/|$|\?|#|\s|["'<>])/g;
 const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
@@ -36,8 +108,62 @@ const TOKEN_PREFIX_RES: readonly RegExp[] = [
   /(?<![A-Za-z0-9_])SG\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
 ];
 
+// Key-value secrets are matched case-insensitively, including JSON/quoted keys
+// (plus backslash-escaped JSON quotes), camelCase/dot/numeric key names, and
+// short values. Placeholder keys (including bare [REDACTED]) are also handled
+// so earlier literal replacement cannot expose "=<secret>" text.
 const KV_SECRET_RE =
-  /((?:^|[\s,{;])["']?(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|secret|token|credential)["']?[ \t]*[:=][ \t]*)(?:"((?!\[REDACTED)[^"\r\n]{12,})"|'((?!\[REDACTED)[^'\r\n]{12,})'|((?!\[REDACTED)[^\s"'`,;}\]]{12,}))/gi;
+  /(?<![A-Za-z0-9_])((?:\\?["'])?([A-Za-z0-9_.-]+)(?:\\?["'])?[ \t]*[:=][ \t]*)(?:"((?!\[REDACTED)[^"\r\n]*)"|'((?!\[REDACTED)[^'\r\n]*)'|\\"((?!\[REDACTED)[^"\\\r\n]*)\\"|((?!\\?\[REDACTED)(?!\\")(?!\\')[^\s"',;}&#\]]+))/gi;
+const PLACEHOLDER_KV_RE =
+  /((?:\\?["'])?\[REDACTED(?:_[A-Z0-9_]+)?\](?:\\?["'])?[ \t]*[:=][ \t]*)(?:"((?!\[REDACTED)[^"\r\n]*)"|'((?!\[REDACTED)[^'\r\n]*)'|\\"((?!\[REDACTED)[^"\\\r\n]*)\\"|((?!\\?\[REDACTED)(?!\\")(?!\\')[^\s"',;}&#\]]+))/g;
+
+function formatKvReplacement(
+  prefix: string,
+  dqVal: string | undefined,
+  sqVal: string | undefined,
+  escDqVal: string | undefined,
+  rawVal: string | undefined,
+): string {
+  if (dqVal !== undefined) return `${prefix}"[REDACTED]"`;
+  if (sqVal !== undefined) return `${prefix}'[REDACTED]'`;
+  if (escDqVal !== undefined) return `${prefix}\\"[REDACTED]\\"`;
+  return `${prefix}[REDACTED]`;
+}
+
+function replaceSensitiveKvText(text: string): string {
+  const re = KV_SECRET_RE;
+  re.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const prefix = match[1];
+    const key = match[2];
+    if (!isSensitiveKeyName(key)) {
+      // Do not consume a non-sensitive key's value: a nested sensitive
+      // key=value (for example after "Note: token=...") must still match.
+      re.lastIndex = match.index + prefix.length;
+      continue;
+    }
+    out += text.slice(cursor, match.index);
+    out += formatKvReplacement(prefix, match[3], match[4], match[5], match[6]);
+    cursor = match.index + match[0].length;
+  }
+  re.lastIndex = 0;
+  return out + text.slice(cursor);
+}
+
+function replacePlaceholderKv(
+  match: string,
+  prefix: string,
+  dqVal: string | undefined,
+  sqVal: string | undefined,
+  escDqVal: string | undefined,
+  rawVal: string | undefined,
+): string {
+  if (!/\[REDACTED(?:_[A-Z0-9_]+)?\]/i.test(prefix)) return match;
+  return formatKvReplacement(prefix, dqVal, sqVal, escDqVal, rawVal);
+}
 
 // URL-encoded home paths: %2FUsers%2F<user>, %2Fhome%2F<user>, C%3A%5CUsers%5C<user>, C%3A%2FUsers%2F<user>
 const URL_ENCODED_POSIX_HOME_RE = /%2[fF](?:Users|home)%2[fF](?:(?!%2[fF]|%20)[^/\s"'<>?,;&#)])+/g;
@@ -81,9 +207,8 @@ export function redactText(text: string, opts?: RedactOptions): string {
   // 2) Bare JWTs
   out = out.replace(JWT_RE, '[REDACTED_JWT]');
 
-  // 3) URL userinfo and sensitive query params
+  // 3) URL userinfo (sensitive query params are covered by key-value matching)
   out = out.replace(URL_USERINFO_RE, '$1***@');
-  out = out.replace(SENSITIVE_QUERY_RE, '$1[REDACTED]');
 
   // 4) Webhook / bot secret paths
   out = out.replace(SLACK_WEBHOOK_RE, '/services/***');
@@ -97,20 +222,11 @@ export function redactText(text: string, opts?: RedactOptions): string {
     out = out.replace(TOKEN_PREFIX_RES[i], '[REDACTED_TOKEN]');
   }
 
-  // 7) Key-value secrets (>= 12 chars)
-  out = out.replace(
-    KV_SECRET_RE,
-    (
-      _match: string,
-      prefix: string,
-      dqVal: string | undefined,
-      sqVal: string | undefined,
-    ) => {
-      if (dqVal !== undefined) return `${prefix}"[REDACTED]"`;
-      if (sqVal !== undefined) return `${prefix}'[REDACTED]'`;
-      return `${prefix}[REDACTED]`;
-    },
-  );
+  // 7) Key-value secrets (case-insensitive, camelCase/dot/numeric keys, short
+  //    and quoted/escaped-JSON values), including values following an
+  //    already-redacted key.
+  out = replaceSensitiveKvText(out);
+  out = out.replace(PLACEHOLDER_KV_RE, replacePlaceholderKv);
 
   // 8) Explicit custom homeDirs (longest-first to avoid partial prefix shadowing)
   if (opts?.homeDirs && opts.homeDirs.length > 0) {
@@ -185,6 +301,66 @@ export function scrubUrlOriginPath(rawUrl: string): string | null {
 export function redactReport(report: RigLintReport, opts?: RedactOptions): RigLintReport {
   const redact = (s: string): string => redactText(s, opts);
 
+  const redactedScore: RigLintReport['score'] = {
+    total: report.score.total,
+    grade: report.score.grade,
+    ...(report.score.lowerBound !== undefined ? { lowerBound: report.score.lowerBound } : {}),
+    ...(report.score.incomplete !== undefined ? { incomplete: report.score.incomplete } : {}),
+    pillars: {
+      'context-budget': { ...report.score.pillars['context-budget'] },
+      'trigger-clarity': { ...report.score.pillars['trigger-clarity'] },
+      'rule-hygiene': { ...report.score.pillars['rule-hygiene'] },
+      'sync-structure': { ...report.score.pillars['sync-structure'] },
+    },
+  };
+  if (report.score.staticTotal !== undefined) redactedScore.staticTotal = report.score.staticTotal;
+  if (report.score.staticGrade !== undefined) redactedScore.staticGrade = report.score.staticGrade;
+
+  const redactedTax: RigLintReport['contextTax'] = { ...report.contextTax };
+  if (report.contextTax.mcpMeasurement !== undefined) {
+    const m = report.contextTax.mcpMeasurement;
+    const servers = m.servers.map((srv) => {
+      const detail: typeof srv = {
+        serverRef: srv.serverRef,
+        displayPath: redact(srv.displayPath),
+        transport: srv.transport,
+        source: srv.source,
+        staticTokens: srv.staticTokens,
+        effectiveTokens: srv.effectiveTokens,
+      };
+      if (srv.measuredTokens !== undefined) detail.measuredTokens = srv.measuredTokens;
+      if (srv.toolCount !== undefined) detail.toolCount = srv.toolCount;
+      if (srv.probedAt !== undefined) detail.probedAt = redact(srv.probedAt);
+      return detail;
+    });
+    redactedTax.mcpMeasurement = {
+      schemaVersion: m.schemaVersion,
+      coverage: m.coverage,
+      enabledServers: m.enabledServers,
+      measuredServers: m.measuredServers,
+      estimatedServers: m.estimatedServers,
+      probeFailedServers: m.probeFailedServers,
+      unsupportedTransportServers: m.unsupportedTransportServers,
+      staticMcpTokens: m.staticMcpTokens,
+      staticTotalStartupTokens: m.staticTotalStartupTokens,
+      measuredMcpTokens: m.measuredMcpTokens,
+      estimatedUnmeasuredMcpTokens: m.estimatedUnmeasuredMcpTokens,
+      effectiveMcpTokens: m.effectiveMcpTokens,
+      effectiveTotalStartupTokens: m.effectiveTotalStartupTokens,
+      deltaMcpTokens: m.deltaMcpTokens,
+      deltaTotalStartupTokens: m.deltaTotalStartupTokens,
+      effectivePctOf128k: m.effectivePctOf128k,
+      effectivePctOf200k: m.effectivePctOf200k,
+      effectiveCostPer1000TurnsUncachedUsd: m.effectiveCostPer1000TurnsUncachedUsd,
+      effectiveCostPer1000TurnsCachedUsd: m.effectiveCostPer1000TurnsCachedUsd,
+      unmatchedRecords: m.unmatchedRecords,
+      staleRecords: m.staleRecords,
+      ambiguousRecords: m.ambiguousRecords,
+      ignoredDisabledRecords: m.ignoredDisabledRecords,
+      servers,
+    };
+  }
+
   return {
     schemaVersion: report.schemaVersion,
     toolVersion: report.toolVersion,
@@ -193,17 +369,8 @@ export function redactReport(report: RigLintReport, opts?: RedactOptions): RigLi
     ...(report.locale !== undefined ? { locale: report.locale } : {}),
     mode: report.mode,
     summary: { ...report.summary },
-    score: {
-      total: report.score.total,
-      grade: report.score.grade,
-      pillars: {
-        'context-budget': { ...report.score.pillars['context-budget'] },
-        'trigger-clarity': { ...report.score.pillars['trigger-clarity'] },
-        'rule-hygiene': { ...report.score.pillars['rule-hygiene'] },
-        'sync-structure': { ...report.score.pillars['sync-structure'] },
-      },
-    },
-    contextTax: { ...report.contextTax },
+    score: redactedScore,
+    contextTax: redactedTax,
     findings: report.findings.map((f) => ({
       id: f.id,
       ruleId: f.ruleId,
@@ -221,6 +388,15 @@ export function redactReport(report: RigLintReport, opts?: RedactOptions): RigLi
       suggestion: redact(f.suggestion),
       estimatedStartupTokensSaved: f.estimatedStartupTokensSaved,
       estimatedOnDemandTokensSaved: f.estimatedOnDemandTokensSaved,
+      ...(f.aggregation !== undefined
+        ? {
+            aggregation: {
+              total: f.aggregation.total,
+              samples: f.aggregation.samples.map(redact),
+              omitted: f.aggregation.omitted,
+            },
+          }
+        : {}),
     })),
     collisions: report.collisions.map((c) => ({
       skillA: redact(c.skillA),

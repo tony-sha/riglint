@@ -98,6 +98,36 @@ function assertNoLeak(text: string, secrets: readonly string[]): void {
   }
 }
 
+const PROBE_DIAGNOSTIC_TRACE_FIELDS = [
+  'failureStage',
+  'failureReason',
+  'stdoutNonJson',
+  'stdoutBytes',
+  'stdoutClassification',
+  'stdoutPreview',
+  'stdoutPreviewTruncated',
+  'stderrPresent',
+  'stderrBytes',
+  'stderrLines',
+  'stderrClassification',
+  'stderrSummary',
+  'exitCode',
+  'exitSignal',
+] as const;
+
+function assertNoProbeDiagnosticsInTrace(tracePath: string): void {
+  const raw = fs.readFileSync(tracePath, 'utf8');
+  const events = readTraceEvents(tracePath);
+  for (const event of events) {
+    for (const field of PROBE_DIAGNOSTIC_TRACE_FIELDS) {
+      expect(event, `trace event must not contain diagnostic field ${field}`).not.toHaveProperty(field);
+    }
+  }
+  for (const field of PROBE_DIAGNOSTIC_TRACE_FIELDS) {
+    expect(raw, `trace JSON must not contain diagnostic field ${field}`).not.toContain(`"${field}"`);
+  }
+}
+
 async function runCliCapture(
   argv: readonly string[],
   opts?: { cwd?: string; env?: Record<string, string | undefined>; stdin?: string | Buffer }
@@ -410,11 +440,63 @@ beforeAll(() => {
           },
           'e2e-init-error': {
             command: NODE,
-            args: [FIXTURE, '--init-mode', 'error'],
+            args: [FIXTURE, '--init-mode', 'error', '--stderr-notice'],
           },
           'e2e-init-exit': {
             command: NODE,
             args: [FIXTURE, '--init-mode', 'exit-before-response'],
+          },
+          'e2e-r2-keys': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'keys'],
+          },
+          'e2e-r2-readable': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'readable'],
+          },
+          'e2e-r2-edge': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'edge'],
+          },
+          'e2e-r2-env-space': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha beta', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-env-comma': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha,beta', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-env-semicolon': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha;beta', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-env-brace': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha}beta', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-env-bracket': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha]beta', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-env-quote': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha"beta', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-env-newline': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'env'],
+            env: { DB_PASSWORD: 'alpha  beta\nline', MY_API_KEY: 'alpha beta', OPENAI_API_KEY: 'alpha beta' },
+          },
+          'e2e-r2-suffix': {
+            command: NODE,
+            args: [FIXTURE, '--stdout-r2', 'suffix'],
+            env: { CUSTOM_VAR: 'secretvalue' },
           },
         },
       },
@@ -1224,6 +1306,7 @@ describe('probe mcp CLI', () => {
     });
     expect(events[2]).toMatchObject({ kind: 'session_end', status: 'ok' });
     expect(events.some((event) => event.kind === 'mcp_called')).toBe(false);
+    assertNoProbeDiagnosticsInTrace(tracePath);
 
     const combined = result.stdout + fs.readFileSync(tracePath, 'utf8');
     assertNoLeak(combined, [
@@ -1266,6 +1349,7 @@ describe('probe mcp CLI', () => {
     expect(events).toHaveLength(3);
     expect(events[1]).toMatchObject({ kind: 'mcp_started', ok: true });
     expect(events[2]).toMatchObject({ kind: 'session_end', status: 'ok' });
+    assertNoProbeDiagnosticsInTrace(tracePath);
     assertNoLeak(result.stdout + fs.readFileSync(tracePath, 'utf8'), [
       ...scanSecrets('none'),
       FIXTURE,
@@ -1305,6 +1389,81 @@ describe('probe mcp CLI', () => {
     ]);
   });
 
+  it('redacts R2 sensitive keys, env values, escaped JSON, and placeholder keys in CLI diagnostics', async () => {
+    const runProbeCli = async (
+      serverName: string,
+      traceName: string,
+    ): Promise<{ preview: string; combined: string; rawStdout: string }> => {
+      const tracePath = writeTraceFile(traceName);
+      const result = await runCliCapture([
+        'probe',
+        'mcp',
+        serverName,
+        '--project',
+        projectDir,
+        '--trace-out',
+        tracePath,
+        '--json',
+      ]);
+      expect(result.code, serverName).toBe(1);
+      expect(result.stderr, serverName).toBe('');
+      const probe = JSON.parse(result.stdout) as {
+        ok: boolean;
+        failureCode?: string;
+        failureStage?: string;
+        failureReason?: string;
+        stdoutNonJson?: boolean;
+        stdoutPreview?: string;
+      };
+      expect(probe.ok, serverName).toBe(false);
+      expect(probe.failureCode, serverName).toBe('protocol_error');
+      expect(probe.failureStage, serverName).toBe('initialize');
+      expect(probe.failureReason, serverName).toBe('stdout_not_json');
+      expect(probe.stdoutNonJson, serverName).toBe(true);
+      const combined = result.stdout + fs.readFileSync(tracePath, 'utf8');
+      assertNoProbeDiagnosticsInTrace(tracePath);
+      assertNoLeak(combined, [FIXTURE, NODE]);
+      return { preview: probe.stdoutPreview ?? '', combined, rawStdout: result.stdout };
+    };
+
+    const keys = await runProbeCli('e2e-r2-keys', 'probe-mcp-r2-keys.jsonl');
+    for (const leaked of ['openai_camel_secret', 'access_camel_secret', 'db_camel_secret', 'hunter2']) {
+      assertNoLeak(keys.combined, [leaked]);
+    }
+    expect(keys.preview).toContain('openaiApiKey=[REDACTED]');
+    expect(keys.preview).toContain('myAccessToken=[REDACTED]');
+    expect(keys.preview).toContain('dbPassword=[REDACTED]');
+    expect(keys.preview).toContain('password.raw=[REDACTED]');
+    expect(keys.preview).toContain('secret123=[REDACTED]');
+
+    for (const variant of ['space', 'comma', 'semicolon', 'brace', 'bracket', 'quote', 'newline']) {
+      const env = await runProbeCli(`e2e-r2-env-${variant}`, `probe-mcp-r2-env-${variant}.jsonl`);
+      assertNoLeak(env.combined, ['alpha', 'beta']);
+      expect(env.preview, variant).not.toContain('line');
+      expect(env.preview, variant).toContain('DB_PASSWORD=[REDACTED_ENV]');
+      if (variant === 'newline') {
+        expect(env.preview, variant).toBe('DB_PASSWORD=[REDACTED_ENV]');
+      } else {
+        expect(env.preview, variant).toContain('[REDACTED_IDENTIFIER]=[REDACTED_ENV]');
+      }
+    }
+
+    const suffix = await runProbeCli('e2e-r2-suffix', 'probe-mcp-r2-suffix.jsonl');
+    assertNoLeak(suffix.combined, ['secretvalue', 'more', 'tail']);
+    expect(suffix.preview).toContain('CUSTOM_VAR=[REDACTED_ENV]');
+
+    const readable = await runProbeCli('e2e-r2-readable', 'probe-mcp-r2-readable.jsonl');
+    expect(readable.preview).toBe(
+      'package.json server.js index.html processRequestHandler mcp_server_diagnostics supercalifragilisticexpialidocious token=[REDACTED]&foo=bar'
+    );
+
+    const edge = await runProbeCli('e2e-r2-edge', 'probe-mcp-r2-edge.jsonl');
+    assertNoLeak(edge.combined, ['escaped_secret', 'bare_placeholder_secret', 'quoted_placeholder_secret']);
+    expect(edge.preview).toContain('{\\"token\\":\\"[REDACTED]\\"}');
+    expect(edge.preview).toContain('[REDACTED]=[REDACTED]');
+    expect(edge.preview).toContain('"[REDACTED]": "[REDACTED]"');
+  }, 120000);
+
   it('records spawn and protocol failures as JSON with exit 1', async () => {
     const spawnTrace = writeTraceFile('probe-mcp-spawn.jsonl');
     const spawnResult = await runCliCapture([
@@ -1341,6 +1500,7 @@ describe('probe mcp CLI', () => {
     });
     expect(typeof spawnEvents[1].durationMs).toBe('number');
     expect(spawnEvents[2]).toMatchObject({ kind: 'session_end', status: 'error' });
+    assertNoProbeDiagnosticsInTrace(spawnTrace);
     assertNoLeak(spawnResult.stdout + fs.readFileSync(spawnTrace, 'utf8'), [
       ...scanSecrets('none'),
       path.join(tmpRoot, 'missing-e2e-bin'),
@@ -1363,9 +1523,32 @@ describe('probe mcp CLI', () => {
     const protocolProbe = JSON.parse(protocolResult.stdout) as {
       ok: boolean;
       failureCode?: string;
+      failureStage?: string;
+      failureReason?: string;
+      stdoutNonJson?: boolean;
+      stdoutClassification?: string;
+      stderrPresent?: boolean;
+      stderrBytes?: number;
+      stderrLines?: number;
+      stderrClassification?: string;
+      stderrSummary?: string;
+      exitCode?: number;
     };
     expect(protocolProbe.ok).toBe(false);
     expect(protocolProbe.failureCode).toBe('protocol_error');
+    expect(protocolProbe.failureStage).toBe('initialize');
+    expect(protocolProbe.failureReason).toBe('handshake_error');
+    expect(protocolProbe.stdoutNonJson).toBe(false);
+    expect(protocolProbe.stdoutClassification).toBe('unknown');
+    expect(protocolProbe.exitCode).toBeUndefined();
+    expect(protocolProbe.stderrPresent).toBe(true);
+    expect(protocolProbe.stderrBytes).toBeGreaterThan(0);
+    expect(protocolProbe.stderrLines).toBe(1);
+    expect(protocolProbe.stderrClassification).toBe('unknown');
+    expect(protocolProbe.stderrSummary).toContain(
+      'stderr non-empty: classification=unknown lines=1 bytes='
+    );
+    expect(protocolProbe.stderrSummary).toContain('raw content omitted for privacy');
     const protocolEvents = readTraceEvents(protocolTrace);
     expect(protocolEvents).toHaveLength(3);
     expect(protocolEvents[1]).toMatchObject({
@@ -1374,11 +1557,39 @@ describe('probe mcp CLI', () => {
       failureCode: 'protocol_error',
     });
     expect(protocolEvents[2]).toMatchObject({ kind: 'session_end', status: 'error' });
+    assertNoProbeDiagnosticsInTrace(protocolTrace);
     assertNoLeak(protocolResult.stdout + fs.readFileSync(protocolTrace, 'utf8'), [
       ...scanSecrets('none'),
       FIXTURE,
       NODE,
       'E2E_INIT_ERROR_SECRET',
+      'E2E_STDERR_NOTICE',
+    ]);
+
+    const protocolSummary = await runCliCapture([
+      'probe',
+      'mcp',
+      'e2e-init-error',
+      '--project',
+      projectDir,
+    ]);
+    expect(protocolSummary.code).toBe(1);
+    expect(protocolSummary.stderr).toBe('');
+    expect(protocolSummary.stdout).toContain('ok: false');
+    expect(protocolSummary.stdout).toContain('failureCode: protocol_error');
+    expect(protocolSummary.stdout).toContain('failureStage: initialize');
+    expect(protocolSummary.stdout).toContain('failureReason: handshake_error');
+    expect(protocolSummary.stdout).toContain('stdoutNonJson: false');
+    expect(protocolSummary.stdout).toContain('stderrPresent: true');
+    expect(protocolSummary.stdout).toContain('stderrLines: 1');
+    expect(protocolSummary.stdout).toContain('stderrClassification: unknown');
+    expect(protocolSummary.stdout).toContain('raw content omitted for privacy');
+    assertNoLeak(protocolSummary.stdout, [
+      ...scanSecrets('none'),
+      FIXTURE,
+      NODE,
+      'E2E_INIT_ERROR_SECRET',
+      'E2E_STDERR_NOTICE',
     ]);
   });
 
@@ -1820,7 +2031,7 @@ describe('static, SARIF/HTML, MCP, Pi, and browser-boundary regression', () => {
     const baseline = auditInventory(inventory, {
       lang: 'en',
       generatedAt: null,
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     expect(baseline.findings.every((finding) => finding.ruleId in RULE_METADATA)).toBe(true);
     expect(baseline.findings.some((finding) => finding.ruleId.startsWith('RL-RUN-'))).toBe(false);
@@ -1830,7 +2041,7 @@ describe('static, SARIF/HTML, MCP, Pi, and browser-boundary regression', () => {
     const baseline = auditInventory(inventory, {
       lang: 'en',
       generatedAt: null,
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     const redacted = browserApi.redactReport(baseline, { homeDirs: [homeDir] });
     expect(redacted.redacted).toBe(true);
@@ -1879,7 +2090,7 @@ describe('static, SARIF/HTML, MCP, Pi, and browser-boundary regression', () => {
       cwd: projectDir,
       homeDir,
       env: baseEnv,
-      toolVersion: '0.1.1',
+      toolVersion: '0.2.0',
     });
     expect(runtime.tools.map((tool) => tool.name)).toEqual(expectedTools);
     const auditResult = runtime.callTool('riglint_audit', {

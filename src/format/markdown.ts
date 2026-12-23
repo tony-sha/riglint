@@ -1,6 +1,6 @@
 // GitHub PR comment / Step Summary Markdown formatter (browser-safe ES2022)
 
-import { getMarkdownLabels, getSeverityLabel, resolveReportLocale } from '../i18n/index.js';
+import { getMarkdownLabels, getMcpCoverageLabel, getSeverityLabel, resolveReportLocale } from '../i18n/index.js';
 import type {
   Finding,
   FormatOptions,
@@ -8,7 +8,7 @@ import type {
   RigLintReport,
   Severity,
 } from '../types/index.js';
-import { redactReport, stripControlChars } from '../utils/index.js';
+import { redactReport, stripControlChars, truncateDisplayPath } from '../utils/index.js';
 
 const SEVERITY_ORDER: Readonly<Record<Severity, number>> = Object.freeze({
   error: 0,
@@ -63,6 +63,11 @@ function formatUsd(value: number): string {
   return `$${safe.toFixed(2)}`;
 }
 
+function formatSignedInt(value: number): string {
+  const safe = Number.isFinite(value) ? Math.round(value) : 0;
+  return safe > 0 ? `+${formatInt(safe)}` : formatInt(safe);
+}
+
 function sortFindings(findings: Finding[]): Finding[] {
   return [...findings].sort((a, b) => {
     const sevDiff = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
@@ -93,52 +98,92 @@ export function formatMarkdownReport(
     0,
   );
   const tax = safeReport.contextTax;
+  const scanIncomplete =
+    safeReport.scanMeta.scanTruncated === true ||
+    safeReport.score.lowerBound === true ||
+    safeReport.score.incomplete === true;
+  const uniqueIncomplete =
+    scanIncomplete ||
+    safeReport.summary.uniqueSkillsLowerBound === true ||
+    safeReport.summary.uniqueSkillsIncomplete === true;
+  const measurement = tax.mcpMeasurement;
+  const effectiveTotalStartupTokens =
+    measurement !== undefined && tax.effectiveTotalStartupTokens !== undefined
+      ? tax.effectiveTotalStartupTokens
+      : tax.totalEstimatedStartupTokens;
+  const effectiveMcpTokens =
+    measurement !== undefined && tax.effectiveMcpTokens !== undefined
+      ? tax.effectiveMcpTokens
+      : tax.estimatedMcpTokens;
+  const displayPct128 = measurement !== undefined ? measurement.effectivePctOf128k : tax.pctOf128k;
+  const displayPct200 = measurement !== undefined ? measurement.effectivePctOf200k : tax.pctOf200k;
+  const displayCostUncached =
+    measurement !== undefined
+      ? measurement.effectiveCostPer1000TurnsUncachedUsd
+      : tax.estCostPer1000TurnsUncachedUsd;
+  const displayCostCached =
+    measurement !== undefined
+      ? measurement.effectiveCostPer1000TurnsCachedUsd
+      : tax.estCostPer1000TurnsCachedUsd;
   const lines: string[] = [];
 
   lines.push(labels.heading);
   lines.push('');
+  const quoteArgs = [
+    Math.round(safeReport.score.total),
+    escMdText(safeReport.score.grade),
+    escMdCode(safeReport.mode),
+    safeReport.redacted ? labels.redacted : labels.unredacted,
+    escMdCode(`v${safeReport.toolVersion}`),
+  ] as const;
   lines.push(
-    labels.quoteLine(
-      Math.round(safeReport.score.total),
-      escMdText(safeReport.score.grade),
-      escMdCode(safeReport.mode),
-      safeReport.redacted ? labels.redacted : labels.unredacted,
-      escMdCode(`v${safeReport.toolVersion}`),
-    ),
+    scanIncomplete
+      ? labels.quoteLineIncomplete(...quoteArgs)
+      : labels.quoteLine(...quoteArgs),
   );
   lines.push('');
+  if (scanIncomplete) {
+    lines.push(labels.scanTruncatedNote);
+    lines.push('');
+  }
 
   // KPI Summary Table
   lines.push(labels.kpiHeader);
   lines.push(`| :--- | ---: | :--- |`);
+  const scoreRowArgs = [
+    Math.round(safeReport.score.total),
+    escMdText(safeReport.score.grade),
+    safeReport.summary.errors,
+    safeReport.summary.warnings,
+    safeReport.summary.infos,
+  ] as const;
   lines.push(
-    labels.kpiScoreRow(
-      Math.round(safeReport.score.total),
-      escMdText(safeReport.score.grade),
-      safeReport.summary.errors,
-      safeReport.summary.warnings,
-      safeReport.summary.infos,
-    ),
+    scanIncomplete
+      ? labels.kpiScoreRowIncomplete(...scoreRowArgs)
+      : labels.kpiScoreRow(...scoreRowArgs),
   );
   lines.push(
     labels.kpiTaxRow(
-      formatInt(tax.totalEstimatedStartupTokens),
-      tax.pctOf128k.toFixed(1),
-      tax.pctOf200k.toFixed(1),
+      formatInt(effectiveTotalStartupTokens),
+      displayPct128.toFixed(1),
+      displayPct200.toFixed(1),
     ),
   );
   lines.push(
     labels.kpiCostRow(
-      formatUsd(tax.estCostPer1000TurnsUncachedUsd),
-      formatUsd(tax.estCostPer1000TurnsCachedUsd),
+      formatUsd(displayCostUncached),
+      formatUsd(displayCostCached),
     ),
   );
+  const collisionRowArgs = [
+    safeReport.collisions.length,
+    safeReport.summary.uniqueSkills,
+    safeReport.summary.skills,
+  ] as const;
   lines.push(
-    labels.kpiCollisionsRow(
-      safeReport.collisions.length,
-      safeReport.summary.uniqueSkills,
-      safeReport.summary.skills,
-    ),
+    uniqueIncomplete
+      ? labels.kpiCollisionsRowIncomplete(...collisionRowArgs)
+      : labels.kpiCollisionsRow(...collisionRowArgs),
   );
   lines.push(labels.kpiReclaimRow(formatInt(reclaimableStartup)));
   lines.push('');
@@ -153,6 +198,33 @@ export function formatMarkdownReport(
   lines.push(labels.taxSkillRow(formatInt(tax.skillMetadataTokens)));
   lines.push(labels.taxMcpRow(tax.enabledMcpCount, tax.disabledMcpCount, formatInt(tax.estimatedMcpTokens)));
   lines.push(labels.taxTotalRow(formatInt(tax.totalEstimatedStartupTokens)));
+  if (measurement !== undefined) {
+    lines.push(
+      labels.taxEffectiveMcpRow(
+        measurement.measuredServers,
+        measurement.enabledServers,
+        measurement.estimatedServers,
+        formatInt(effectiveMcpTokens),
+      ),
+    );
+    lines.push(
+      labels.taxCoverageRow(
+        getMcpCoverageLabel(measurement.coverage, locale),
+        measurement.measuredServers,
+        measurement.enabledServers,
+        measurement.probeFailedServers,
+        measurement.unsupportedTransportServers,
+      ),
+    );
+    lines.push(
+      labels.taxStaticBaselineRow(
+        formatInt(measurement.staticMcpTokens),
+        formatInt(measurement.staticTotalStartupTokens),
+        formatSignedInt(measurement.deltaMcpTokens),
+        formatSignedInt(measurement.deltaTotalStartupTokens),
+      ),
+    );
+  }
   lines.push('');
 
   // Trigger Collisions
@@ -203,12 +275,18 @@ export function formatMarkdownReport(
     lines.push(labels.findingsHeader);
     lines.push(`| :--- | :--- | :--- | :--- | :--- |`);
     for (const f of visible) {
-      const loc = f.locations[0]
-        ? `${f.locations[0].path}${f.locations[0].line !== undefined ? `:${f.locations[0].line}` : ''}`
-        : '—';
+      const loc = f.aggregation
+        ? labels.aggregateLocation(
+            f.aggregation.total,
+            f.aggregation.samples.map((sample) => truncateDisplayPath(sample)),
+            f.aggregation.omitted,
+          )
+        : f.locations[0]
+          ? `${truncateDisplayPath(f.locations[0].path)}${f.locations[0].line !== undefined ? `:${f.locations[0].line}` : ''}`
+          : '—';
       const sevDisplay = locale === 'zh-CN' ? getSeverityLabel(f.severity, locale) : f.severity.toUpperCase();
       lines.push(
-        `| ${escMdText(sevDisplay)} | ${escMdCode(f.ruleId)} | ${escMdCell(f.title)} | ${loc === '—' ? '—' : escMdCode(loc)} | ${escMdCell(f.suggestion)} |`,
+        `| ${escMdText(sevDisplay)} | ${escMdCode(f.ruleId)} | ${escMdCell(f.title)} | ${loc === '—' ? '—' : f.aggregation ? escMdCell(loc) : escMdCode(loc)} | ${escMdCell(f.suggestion)} |`,
       );
     }
     if (sorted.length > visible.length) {

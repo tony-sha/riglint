@@ -48,18 +48,19 @@ Zero-dependency, read-only static auditor for AI coding agent instruction files,
    riglint manifest . --out .riglint/manifest.json
    riglint hook claude-code --project . --trace .riglint/trace.jsonl
    riglint adapter codex-exec --project . --trace .riglint/trace.jsonl --input events.jsonl
+   riglint adapter claude-transcript --project . --trace .riglint/trace.jsonl --input transcript.jsonl
    riglint mcp-proxy --project . --server example-server --trace .riglint/trace.jsonl -- node ./tools/example-server.mjs
    riglint trace-watch .riglint/trace.jsonl . --once --json
    riglint probe mcp example-server . --trace-out .riglint/probe.jsonl --json
    riglint probe skill demo-skill . --json
    ```
-   New commands report failures as `riglint: <CODE>` with exit `1`, never echo raw paths/IDs/tool content, and reject `--no-redact`. `probe mcp` executes the configured local MCP command (only `initialize` + `tools/list`, never `tools/call`); `mcp-proxy` forwards server stderr unchanged; `trace-watch` does not refresh its static baseline until restarted. See [references/adapters.md](references/adapters.md) for configuration examples and disclosures.
+   New commands preserve the fixed CLI error-code/exit-code contract: failures exit `1`; fixed configuration/usage errors print only `riglint: <CODE>` on stderr, while `probe mcp` runtime failures report `ok: false` on stdout/JSON; raw paths/IDs/tool content are never echoed and `--no-redact` is rejected. `probe mcp` executes the configured local MCP command (only `initialize` + `tools/list`, never `tools/call`), negotiates the strict MCP protocol version `2025-03-26`, and may include optional best-effort-sanitized failure diagnostics in its result/CLI output (preview total length at most 160 Unicode code points including `...`; never in the trace; raw stderr is never emitted). Redaction is heuristic and cannot guarantee every secret is removed, so avoid emitting secrets to server stdout/stderr. `mcp-proxy` forwards server stderr unchanged; `trace-watch` does not refresh its static baseline until restarted. See [references/adapters.md](references/adapters.md) for configuration examples and disclosures.
 
 ## Privacy & Safety Guarantees
 
 - Read-only by default: static audit, manifest generation, trace analysis/watch, hook/codex input adapters, and skill probes never modify your files or run skill scripts. Subprocesses start only for commands you invoke explicitly: `mcp-proxy` runs the command after `--`, and `probe mcp` launches the configured local MCP server (which may itself use the network). riglint itself makes no network requests.
 - Allowlist-only MCP parsing: raw `env`, `headers`, `oauth`, `args`, `url`, and account metadata are never stored in reports.
-- Default-on redaction: home paths and secret-like tokens are scrubbed across HTML, Markdown, SARIF, JSON, and MCP outputs.
+- Default-on redaction (best-effort heuristic): home paths and secret-like tokens are scrubbed across HTML, Markdown, SARIF, JSON, and MCP outputs; it cannot guarantee that every secret is removed, so do not provide secrets in prompts/configs or treat outputs/previews as a complete sanitizer.
 - `--no-redact` is rejected on all export formats, MCP, and every Phase 2–3 command; it is only allowed for local terminal inspection.
 
 ## MCP & Pi Integration
@@ -83,4 +84,4 @@ For the full list of all 18 static rules (`RL-TAX-01` through `RL-DRF-03`), scor
 
 For the six dynamic `RL-RUN-01`..`RL-RUN-06` rules, the trace JSONL event allowlist and budgets, the `baselineFingerprint` algorithm, and a synthetic trace example, read [references/runtime-trace-protocol.md](references/runtime-trace-protocol.md).
 
-For the real adapters (`manifest`, `mcp-proxy`, `hook claude-code`, `adapter codex-exec`, `trace-watch`) and active probes (`probe mcp`, `probe skill`), including hook config, wrapper examples, fixed error codes, and privacy/safety disclosures, read [references/adapters.md](references/adapters.md). The adapter ID/failure-code mapping table is in §8 of [references/runtime-trace-protocol.md](references/runtime-trace-protocol.md).
+For the real adapters (`manifest`, `mcp-proxy`, `hook claude-code`, `adapter codex-exec`, `adapter claude-transcript`, `trace-watch`) and active probes (`probe mcp`, `probe skill`), including hook config, wrapper examples, fixed error codes, and privacy/safety disclosures, read [references/adapters.md](references/adapters.md). The adapter ID/failure-code mapping table is in §8 of [references/runtime-trace-protocol.md](references/runtime-trace-protocol.md).

@@ -2,7 +2,7 @@
 
 import * as fs from 'node:fs';
 import type { AgentId, AssetScope, McpServerRecord } from '../types/index.js';
-import { parseTomlMcpServers, scrubUrlOriginPath, sha256Hex, shortHash } from '../utils/index.js';
+import { parseTomlMcpServers, resolveMcpTransport, scrubUrlOriginPath, sha256Hex, shortHash } from '../utils/index.js';
 import {
   formatDisplayPath,
   isContainedInRoot,
@@ -38,25 +38,6 @@ function commandBasename(cmd: string): string | null {
   const parts = normalized.split('/');
   const base = parts[parts.length - 1];
   return base || null;
-}
-
-function resolveTransport(
-  explicit: string | null,
-  command: string | null,
-  url: string | null,
-): 'stdio' | 'http' | 'sse' | 'unknown' {
-  const norm = explicit?.trim().toLowerCase();
-  if (norm === 'stdio' || norm === 'local') return 'stdio';
-  if (norm === 'http' || norm === 'streamable-http' || norm === 'streamable_http' || norm === 'remote') {
-    return 'http';
-  }
-  if (norm === 'sse') return 'sse';
-  if (command) return 'stdio';
-  if (url) {
-    if (/\/sse(?:\/|$|\?|#)/i.test(url)) return 'sse';
-    return 'http';
-  }
-  return 'unknown';
 }
 
 function toStringList(raw: unknown): string[] {
@@ -120,7 +101,7 @@ function extractAllowlistedServer(
   const commandDisplay = cmd ? commandBasename(cmd) : null;
   const argsCount = args.length;
   const urlOriginPath = rawUrl ? scrubUrlOriginPath(rawUrl) : null;
-  const transport = resolveTransport(explicitTransport, cmd, rawUrl);
+  const transport = resolveMcpTransport(explicitTransport, cmd, rawUrl);
 
   // Hash normalized command + args + urlOriginPath, then immediately discard raw cmd/args/url
   const configHash = sha256Hex(

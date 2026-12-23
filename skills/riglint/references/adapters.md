@@ -125,7 +125,33 @@ The adapter records `session_start` from `thread.started.thread_id` (hashed `cod
 
 ---
 
-## 5. `riglint trace-watch`
+## 5. `riglint adapter claude-transcript`
+
+```bash
+riglint adapter claude-transcript --project ~/demo-project \
+  --trace ~/demo-project/.riglint/trace.jsonl \
+  --input ~/demo-project/.riglint/transcript.jsonl
+
+# Or stream an explicitly supplied transcript JSONL from stdin (the default when --input is omitted or -):
+cat transcript.jsonl | riglint adapter claude-transcript \
+  --project ~/demo-project --trace ~/demo-project/.riglint/trace.jsonl
+```
+
+Reads an explicitly supplied Claude Code session transcript JSONL file or stdin. It never scans `~/.claude` or any hidden directory, never recurses directories, and never merges multiple sessions. `--project` is optional and defaults to the current directory; `--trace` is required. The input must be a regular file (symlinks, directories, FIFOs, and devices are rejected) and is opened read-only with `O_NOFOLLOW` on non-Windows platforms.
+
+Input bounds: ≤32 MiB total (`CLAUDE_TRANSCRIPT_INPUT_TOO_LARGE`), ≤100,000 physical lines (`CLAUDE_TRANSCRIPT_LINE_LIMIT`), ≤4 MiB per line (oversized lines are dropped, counted in `oversizedLines`, and make the session incomplete), and ≤10,000 mapped trace events (`CLAUDE_TRANSCRIPT_EVENT_LIMIT`). Invalid UTF-8 is rejected (`CLAUDE_TRANSCRIPT_INVALID_INPUT`) before anything is written. All input is validated before the trace is touched; structure, I/O, and limit errors leave no partial trace. stdout is always silent on success; failures exit `1` with `riglint: <CODE>` only.
+
+Mapping: the first valid `sessionId` fixes the session (`hashExternalId("claude-transcript-session", raw)` = `shortHash("claude-transcript-session:" + raw)`). Main-chain turns use a non-empty `promptId` (hashed `claude-transcript-turn:<raw>`) or the `uuid` of the next main-chain user input; sidechain lines are never merged into the main turn and omit `turnId`. `Skill` tool_use blocks map to `skill_activated` (`activationMode: "trigger"`), and `mcp__<server>__<tool>` tool_use/tool_result pairs map to `mcp_called` only (never `mcp_started`), with `durationMs` derived from the pair's timestamps when both parse and `result >= start` (otherwise `0`). Duplicate tool-use IDs are deduplicated by a hashed key; results without a pending call are ignored and counted as orphan results. Pending MCP calls at EOF produce no failure event and mark the session incomplete.
+
+Completeness: a session is complete only when there are no invalid lines, oversized lines, orphan results, pending MCP calls at EOF, or lines from another `sessionId`. Complete sessions emit `session_end` (`error` when `isApiErrorMessage === true` or an API error system record is present, otherwise `ok`); incomplete sessions omit `session_end`. No valid `sessionId` yields `handled: false`, `eventsWritten: 0`, and no trace file.
+
+Allowlisted fields only: `type`, `sessionId`, `uuid`, `parentUuid`, `timestamp`, `isSidechain`, `promptId`, `isApiErrorMessage`, `message.role`, `message.content`, `message.stop_reason`, `tool_use.id`/`name`/`input.skill` (or `input.name` for `Skill` only), and `tool_result.tool_use_id`/`is_error`. Prompt text, assistant text, thinking/reasoning, tool inputs and results, `cwd`, paths, URLs, environment variables, API keys, model names, git branches, raw error messages, and raw IDs are never read into output. Unknown fields and non-allowlisted content blocks are ignored.
+
+**Known limits:** only the documented Claude Code JSONL `tool_use`/`tool_result` structures are mapped; newer/unknown line schemas are ignored and can make a session incomplete. Startup token counts are not inferred (`runtimeStartupTokens` is never written, so RL-RUN-06 stays skipped). Sidechain turns are not merged into the main turn. Re-importing the same transcript is not idempotently deduplicated across runs in v1.
+
+---
+
+## 6. `riglint trace-watch`
 
 ```bash
 riglint trace-watch ~/demo-project/.riglint/trace.jsonl ~/demo-project --once
@@ -140,23 +166,27 @@ In continuous mode only bytes before the last complete newline are analyzed, so 
 
 ---
 
-## 6. `riglint probe mcp`
+## 7. `riglint probe mcp`
 
 ```bash
 riglint probe mcp example-server ~/demo-project --timeout-ms 10000 --trace-out ~/demo-project/.riglint/probe.jsonl --json
 ```
 
-Resolves a configured stdio MCP server from the scanned inventory, re-reads its launch specification safely from the config file, spawns it locally, performs `initialize` + `tools/list` (including pagination), and reports coarse metrics (`ok`, `serverRef`, `displayPath`, `transport`, `startupMs`, `toolsListMs`, `toolCount`, `schemaTokenEstimate`, optional `failureCode`). It exits `0` when `ok: true` and `1` on runtime failure or configuration error.
+Resolves a configured stdio MCP server from the scanned inventory, re-reads its launch specification safely from the config file, spawns it locally, performs `initialize` + `tools/list` (including pagination), and reports coarse metrics (`ok`, `serverRef`, `displayPath`, `transport`, `startupMs`, `toolsListMs`, `toolCount`, `schemaTokenEstimate`, optional `failureCode`). It exits `0` when `ok: true` and `1` on runtime failure or configuration error. The MCP handshake negotiates a strict protocol version: `initialize` sends `protocolVersion: "2025-03-26"`; if the server's initialize result contains a different `protocolVersion`, the probe fails with `failureReason: "version_mismatch"`. An initialize result that omits `protocolVersion` is tolerated.
 
-**Disclosure — executes a local command:** `probe mcp` runs the configured server command on your machine. It only performs the MCP handshake and `tools/list`; it never calls `tools/call`, so no tools are executed through the protocol. The server process itself is ordinary local code and may access the network or local resources during startup and listing. stderr from the server is drained and discarded. Only run probes on servers you trust to launch.
+On failure, the probe result (and `--json` output) may also include optional diagnostic fields: `failureStage` (`spawn` / `initialize` / `tools/list`), `failureReason` (a fixed enum such as `stdout_not_json`, `framing_error`, `handshake_error`, `version_mismatch`, `early_exit`, `write_error`, `pagination_error`, `tool_limit`, or `timeout`), `exitCode` / `exitSignal` when the child exited on its own, stdout counters and classification (`stdoutNonJson`, `stdoutBytes`, `stdoutClassification`), an optional sanitized `stdoutPreview` with `stdoutPreviewTruncated`, and a fixed stderr summary (`stderrPresent`, `stderrBytes`, `stderrLines`, `stderrClassification`, `stderrSummary`). Success results and trace events do not carry these fields.
 
-The probe never prints the command, arguments, environment, working directory, URL, tool names, tool descriptions, raw config paths, or raw child errors. `--trace-out` writes `session_start`, `mcp_started`, and `session_end` (never `mcp_called`); if trace writing fails, the child is cleaned up first and a fixed `TRACE_WRITER_*` code is reported.
+**Disclosure — executes a local command:** `probe mcp` runs the configured server command on your machine. It only performs the MCP handshake and `tools/list`; it never calls `tools/call`, so no tools are executed through the protocol. The server process itself is ordinary local code and may access the network or local resources during startup and listing. stderr from the server is drained into bounded counters and a bounded sample used only for a fixed classification; raw stderr is never retained for output. Only run probes on servers you trust to launch.
+
+The probe never prints the command, arguments, environment, working directory, URL, tool names, tool descriptions, raw config paths, or raw child errors. When raw stdout text is observed (including undecoded pending stdout on early exit or timeout), `stdoutPreview` is produced after control/ANSI/OSC/C1/bidi/BOM stripping and the standard redactor plus probe-specific scrubbing of the configured command, args, env values, project/cwd paths, URLs, hosts, key/value secrets, paths, long tokens, and uppercase identifiers into fixed `[REDACTED_*]` placeholders. The preview's total length is at most 160 Unicode code points including the trailing `...` when truncated (157 code points plus `...`). Binary or empty stdout has no preview; output without captured raw text is classified `unknown` or `empty` rather than `json_like`. Redaction is a best-effort heuristic and cannot guarantee that every secret is removed; avoid writing secrets to server stdout/stderr and do not treat the preview as a complete sanitizer for untrusted output. `stderrSummary` is a fixed string with counts/classification and `raw content omitted for privacy`; raw stderr text is never emitted, and if raw text cannot be safely shown the structured classification and summary remain available. `--trace-out` writes `session_start`, `mcp_started` (with the coarse `failureCode` only), and `session_end` (never `mcp_called`); diagnostic fields are not written to the trace. If trace writing fails, the child is cleaned up first and a fixed `TRACE_WRITER_*` code is reported.
+
+**Transport support:** `probe mcp` supports launchable stdio servers only. JSON (`type` or `transport`) and TOML (`type` or `transport`) accept `stdio`/`local`, `http`/`streamable-http`/`streamable_http`/`remote`, and `sse`, case-insensitively with surrounding whitespace ignored. A recognized explicit transport overrides `command`/`url`; without one, a non-empty command implies stdio, while a URL-only entry is `sse` when its path ends in `/sse` and `http` otherwise. Blank or whitespace-only commands are not treated as stdio and are not launchable. HTTP/SSE (or unknown) transports are skipped before launch/spawn with the fixed `MCP_PROBE_UNSUPPORTED_TRANSPORT` error; the adapter error also carries `diagnosticCode: "unsupported_transport"` and `details: { transport }` so callers can distinguish it from a protocol failure. No trace file is created in that case.
 
 **Disclosure — `configHash` boundary:** the static scanner's `configHash` binds only `command`, `args`, and the URL origin+path. It does not cover `env` or `cwd`. The probe re-reads `env`/`cwd` and uses them for the launch, so changes to only `env` or `cwd` after the scan are not detected by the `configHash` check (a narrow TOCTOU window). Keep config files writable only by trusted users.
 
 ---
 
-## 7. `riglint probe skill`
+## 8. `riglint probe skill`
 
 ```bash
 riglint probe skill demo-skill ~/demo-project --json --trace-out ~/demo-project/.riglint/skill-probe.jsonl
@@ -168,10 +198,10 @@ Selects a skill from the scanned inventory and reports its metadata token counts
 
 ---
 
-## 8. Errors, exit codes & trace-file safety
+## 9. Errors, exit codes & trace-file safety
 
-- Success: exit `0`. New-command failures: exit `1` and exactly `riglint: <CODE>` on stderr (no paths, raw tokens, commands, URLs, or JSON snippets).
+- Success: exit `0`. New-command failures: exit `1`, preserving the existing fixed CLI contract: configuration/usage errors print exactly `riglint: <CODE>` on stderr (no paths, raw tokens, commands, URLs, or JSON snippets), while `probe mcp` runtime failures exit `1` and emit the fixed result with `ok: false` and optional diagnostics on stdout/JSON, never raw stderr.
 - All new commands reject `--no-redact` and unrelated flags with fixed codes (`ADAPTER_INVALID_ARGUMENT`, `MCP_PROXY_INVALID_ARGS`, `WATCH_INVALID_ARGUMENT`).
-- Supported codes include `ADAPTER_INVALID_ARGUMENT`, `ADAPTER_SCAN_FAILED`, `ADAPTER_IO_ERROR`, `MCP_PROXY_INVALID_ARGS`, `MCP_PROXY_SPAWN_FAILED`, `MCP_SERVER_NOT_FOUND`, `MCP_SERVER_AMBIGUOUS`, `MCP_PROBE_UNSUPPORTED_TRANSPORT`, `MCP_PROBE_CONFIG_UNREADABLE`, `MCP_PROBE_NO_COMMAND`, `SKILL_NOT_FOUND`, `WATCH_INVALID_ARGUMENT`, `WATCH_FILE_ERROR`, `TRACE_UNREADABLE`, `TRACE_NOT_REGULAR_FILE`, `TRACE_TOO_LARGE`, `TRACE_LINE_LIMIT`, `HOOK_INVALID_INPUT`, `HOOK_INPUT_TOO_LARGE`, `CODEX_INVALID_INPUT`, `CODEX_INPUT_TOO_LARGE`, and `TRACE_WRITER_*`.
+- Supported codes include `ADAPTER_INVALID_ARGUMENT`, `ADAPTER_SCAN_FAILED`, `ADAPTER_IO_ERROR`, `MCP_PROXY_INVALID_ARGS`, `MCP_PROXY_SPAWN_FAILED`, `MCP_SERVER_NOT_FOUND`, `MCP_SERVER_AMBIGUOUS`, `MCP_PROBE_UNSUPPORTED_TRANSPORT`, `MCP_PROBE_CONFIG_UNREADABLE`, `MCP_PROBE_NO_COMMAND`, `SKILL_NOT_FOUND`, `WATCH_INVALID_ARGUMENT`, `WATCH_FILE_ERROR`, `TRACE_UNREADABLE`, `TRACE_NOT_REGULAR_FILE`, `TRACE_TOO_LARGE`, `TRACE_LINE_LIMIT`, `HOOK_INVALID_INPUT`, `HOOK_INPUT_TOO_LARGE`, `CODEX_INVALID_INPUT`, `CODEX_INPUT_TOO_LARGE`, `CLAUDE_TRANSCRIPT_INVALID_INPUT`, `CLAUDE_TRANSCRIPT_INPUT_TOO_LARGE`, `CLAUDE_TRANSCRIPT_LINE_LIMIT`, `CLAUDE_TRANSCRIPT_EVENT_LIMIT`, `CLAUDE_TRANSCRIPT_IO_ERROR`, and `TRACE_WRITER_*`.
 - **Trace writer refuses unsafe appends:** an existing trace that is corrupt, contains a half-written trailing line, duplicate sequences/event IDs, or events after session end is rejected with a fixed `TRACE_WRITER_CORRUPT_TRACE` (or related) error and left byte-for-byte unchanged. Delete or rotate a damaged trace rather than appending to it. Locks use a sibling directory with stale-lock recovery; new trace files and parent directories use owner-only permissions.
 - Trace files are bounded (10 MiB / 100,000 physical lines, 50,000 accepted events globally, 10,000 per session, 4 KiB per line). See [runtime-trace-protocol.md](runtime-trace-protocol.md) for the full protocol and adapter mapping table.
