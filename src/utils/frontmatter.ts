@@ -1,6 +1,12 @@
-// Pure-JS YAML frontmatter parser (BOM stripping, LF normalization, quoted colons, URLs, lists, block scalars)
+// Pure-JS YAML frontmatter parser (BOM stripping, LF normalization, quoted colons, URLs, lists, block scalars, nested mappings)
 
-export type FrontmatterValue = string | string[] | boolean | number;
+export type FrontmatterArray = FrontmatterValue[];
+
+export interface FrontmatterMapping {
+  [key: string]: FrontmatterValue;
+}
+
+export type FrontmatterValue = string | boolean | number | FrontmatterArray | FrontmatterMapping;
 
 export interface ParsedFrontmatter {
   hasFrontmatter: boolean;
@@ -8,6 +14,21 @@ export interface ParsedFrontmatter {
   data: Record<string, FrontmatterValue>;
   body: string;
   bodyStartLine: number; // 1-based line number in LF-normalized content
+}
+
+function createMapping(): FrontmatterMapping {
+  return {};
+}
+
+function setMappingValue(map: FrontmatterMapping, key: string, value: FrontmatterValue): void {
+  // Use defineProperty so YAML keys like "__proto__" become safe own data properties
+  // instead of invoking Object.prototype.__proto__.
+  Object.defineProperty(map, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
 }
 
 function stripInlineComment(raw: string): string {
@@ -40,52 +61,61 @@ function stripInlineComment(raw: string): string {
   return raw;
 }
 
-function unquoteDouble(inner: string): string {
-  let out = '';
-  for (let i = 0; i < inner.length; i++) {
-    const ch = inner[i];
-    if (ch === '\\' && i + 1 < inner.length) {
-      const next = inner[i + 1];
-      i++;
-      if (next === 'n') out += '\n';
-      else if (next === 'r') out += '\r';
-      else if (next === 't') out += '\t';
-      else if (next === '\\') out += '\\';
-      else if (next === '"') out += '"';
-      else if (next === '/') out += '/';
-      else out += next;
-    } else {
+function parseQuotedString(trimmed: string): { value: string; valid: boolean } | null {
+  if (trimmed.startsWith('"')) {
+    let out = '';
+    for (let i = 1; i < trimmed.length; i++) {
+      const ch = trimmed[i];
+      if (ch === '\\') {
+        if (i + 1 >= trimmed.length) return { value: '', valid: false };
+        const next = trimmed[++i];
+        if (next === 'n') out += '\n';
+        else if (next === 'r') out += '\r';
+        else if (next === 't') out += '\t';
+        else if (next === '\\') out += '\\';
+        else if (next === '"') out += '"';
+        else if (next === '/') out += '/';
+        else out += next;
+        continue;
+      }
+      if (ch === '"') {
+        return i === trimmed.length - 1
+          ? { value: out, valid: true }
+          : { value: '', valid: false };
+      }
       out += ch;
     }
-  }
-  return out;
-}
-
-function parseScalar(rawInput: string): { value: FrontmatterValue; valid: boolean } {
-  const trimmed = stripInlineComment(rawInput).trim();
-  if (trimmed === '') return { value: '', valid: true };
-
-  if (trimmed.startsWith('"')) {
-    // Must end with unescaped double quote
-    if (trimmed.length < 2 || !trimmed.endsWith('"')) {
-      return { value: '', valid: false };
-    }
-    let backslashes = 0;
-    for (let i = trimmed.length - 2; i >= 1 && trimmed[i] === '\\'; i--) {
-      backslashes++;
-    }
-    if (backslashes % 2 === 1) {
-      return { value: '', valid: false };
-    }
-    return { value: unquoteDouble(trimmed.slice(1, -1)), valid: true };
+    return { value: '', valid: false };
   }
 
   if (trimmed.startsWith("'")) {
-    if (trimmed.length < 2 || !trimmed.endsWith("'")) {
-      return { value: '', valid: false };
+    let out = '';
+    for (let i = 1; i < trimmed.length; i++) {
+      const ch = trimmed[i];
+      if (ch === "'") {
+        if (trimmed[i + 1] === "'") {
+          out += "'";
+          i++;
+          continue;
+        }
+        return i === trimmed.length - 1
+          ? { value: out, valid: true }
+          : { value: '', valid: false };
+      }
+      out += ch;
     }
-    return { value: trimmed.slice(1, -1).replace(/''/g, "'"), valid: true };
+    return { value: '', valid: false };
   }
+
+  return null;
+}
+
+function parseScalar(rawInput: string): { value: string | boolean | number; valid: boolean } {
+  const trimmed = stripInlineComment(rawInput).trim();
+  if (trimmed === '') return { value: '', valid: true };
+
+  const quoted = parseQuotedString(trimmed);
+  if (quoted) return quoted;
 
   if (trimmed === 'true') return { value: true, valid: true };
   if (trimmed === 'false') return { value: false, valid: true };
@@ -152,6 +182,185 @@ function parseInlineList(raw: string): { items: string[]; valid: boolean } {
   return { items, valid: true };
 }
 
+function splitFlowEntries(inner: string): { entries: string[]; valid: boolean } {
+  const entries: string[] = [];
+  let current = '';
+  let inSingle = false;
+  let inDouble = false;
+  let depth = 0;
+
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === '\\' && inDouble) {
+      current += ch;
+      if (i + 1 < inner.length) current += inner[++i];
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      if (inSingle && inner[i + 1] === "'") {
+        current += "''";
+        i++;
+        continue;
+      }
+      inSingle = !inSingle;
+      current += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      current += ch;
+      continue;
+    }
+    if (!inSingle && !inDouble) {
+      if (ch === '{' || ch === '[') depth++;
+      else if (ch === '}' || ch === ']') {
+        if (depth === 0) return { entries: [], valid: false };
+        depth--;
+      }
+      if (ch === ',' && depth === 0) {
+        entries.push(current);
+        current = '';
+        continue;
+      }
+    }
+    current += ch;
+  }
+
+  if (inSingle || inDouble || depth !== 0) return { entries: [], valid: false };
+  entries.push(current);
+  return { entries, valid: true };
+}
+
+function findFlowColon(entry: string): number {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < entry.length; i++) {
+    const ch = entry[i];
+    if (ch === '\\' && inDouble) {
+      i++;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      if (inSingle && entry[i + 1] === "'") {
+        i++;
+        continue;
+      }
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === ':' && !inSingle && !inDouble) return i;
+  }
+  return -1;
+}
+
+function parseFlowKey(raw: string): { key: string; valid: boolean } {
+  const trimmed = raw.trim();
+  if (trimmed === '') return { key: '', valid: false };
+  const quoted = parseQuotedString(trimmed);
+  if (quoted) return { key: quoted.value, valid: quoted.valid };
+  if (/[{}[\],]/.test(trimmed)) return { key: '', valid: false };
+  if (/^[&*!|>]/.test(trimmed)) return { key: '', valid: false };
+  return { key: trimmed, valid: true };
+}
+
+function parseFlowSequence(rawInput: string): { value: FrontmatterArray; valid: boolean } {
+  const raw = rawInput.trim();
+  const items: FrontmatterArray = [];
+  if (!raw.startsWith('[') || !raw.endsWith(']')) return { value: items, valid: false };
+  const inner = raw.slice(1, -1).trim();
+  if (inner === '') return { value: items, valid: true };
+
+  const split = splitFlowEntries(inner);
+  if (!split.valid) return { value: items, valid: false };
+
+  let valid = true;
+  for (let idx = 0; idx < split.entries.length; idx++) {
+    const entry = split.entries[idx].trim();
+    if (entry === '') {
+      if (idx === split.entries.length - 1 && idx > 0) continue;
+      valid = false;
+      continue;
+    }
+    const parsed = parseFlowValue(entry);
+    if (!parsed.valid) valid = false;
+    if (typeof parsed.value === 'string' || typeof parsed.value === 'boolean' || typeof parsed.value === 'number') {
+      items.push(String(parsed.value));
+    } else {
+      items.push(parsed.value);
+    }
+  }
+  return { value: items, valid };
+}
+
+function isUnsupportedFlowPlainScalar(raw: string): boolean {
+  if (/^[&*!|>]/.test(raw)) return true;
+  if (/[{}[\]]/.test(raw)) return true;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === ':' && (i === raw.length - 1 || raw[i + 1] === ' ' || raw[i + 1] === '\t')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseFlowValue(rawInput: string): { value: FrontmatterValue; valid: boolean } {
+  const raw = rawInput.trim();
+  if (raw === '') return { value: '', valid: true };
+  if (raw.startsWith('{')) {
+    const mapping = parseFlowMapping(raw);
+    return { value: mapping.value, valid: mapping.valid };
+  }
+  if (raw.startsWith('[')) {
+    const sequence = parseFlowSequence(raw);
+    return { value: sequence.value, valid: sequence.valid };
+  }
+  if (!raw.startsWith('"') && !raw.startsWith("'") && isUnsupportedFlowPlainScalar(raw)) {
+    return { value: '', valid: false };
+  }
+  const scalar = parseScalar(raw);
+  return { value: scalar.value, valid: scalar.valid };
+}
+
+function parseFlowMapping(rawInput: string): { value: FrontmatterMapping; valid: boolean } {
+  const raw = rawInput.trim();
+  const map = createMapping();
+  if (!raw.startsWith('{') || !raw.endsWith('}')) return { value: map, valid: false };
+  const inner = raw.slice(1, -1).trim();
+  if (inner === '') return { value: map, valid: true };
+
+  const split = splitFlowEntries(inner);
+  if (!split.valid) return { value: map, valid: false };
+
+  let valid = true;
+  for (let idx = 0; idx < split.entries.length; idx++) {
+    const entry = split.entries[idx].trim();
+    if (entry === '') {
+      // YAML allows a single trailing comma in flow mappings.
+      if (idx === split.entries.length - 1 && idx > 0) continue;
+      valid = false;
+      continue;
+    }
+    const colon = findFlowColon(entry);
+    if (colon < 0) {
+      valid = false;
+      continue;
+    }
+    const keyParsed = parseFlowKey(entry.slice(0, colon));
+    if (!keyParsed.valid) {
+      valid = false;
+      continue;
+    }
+    const valueParsed = parseFlowValue(entry.slice(colon + 1));
+    if (!valueParsed.valid) valid = false;
+    setMappingValue(map, keyParsed.key, valueParsed.value);
+  }
+  return { value: map, valid };
+}
+
 function splitKeyValue(line: string): { key: string; rest: string } | null {
   let inSingle = false;
   let inDouble = false;
@@ -173,10 +382,10 @@ function splitKeyValue(line: string): { key: string; rest: string } | null {
       const next = i + 1 < line.length ? line[i + 1] : '';
       if (next === '' || next === ' ' || next === '\t') {
         let key = line.slice(0, i).trim();
-        if (key.length >= 2 && key.startsWith('"') && key.endsWith('"')) {
-          key = unquoteDouble(key.slice(1, -1));
-        } else if (key.length >= 2 && key.startsWith("'") && key.endsWith("'")) {
-          key = key.slice(1, -1).replace(/''/g, "'");
+        if (key.startsWith('"') || key.startsWith("'")) {
+          const parsed = parseQuotedString(key);
+          if (!parsed || !parsed.valid) return null;
+          key = parsed.value;
         }
         if (!key) return null;
         return { key, rest: line.slice(i + 1) };
@@ -205,12 +414,14 @@ function consumeBlockScalar(
   fmLines: string[],
   startIndex: number,
   indicator: string,
-): { value: string; nextIndex: number } {
+  parentIndent: number,
+): { value: string; nextIndex: number; valid: boolean } {
   const style = indicator[0]; // '>' or '|'
   const chomp = indicator.length > 1 ? indicator[1] : ''; // '-' or '+' or ''
 
   const collected: string[] = [];
   let blockIndent: number | null = null;
+  let valid = true;
   let i = startIndex;
 
   while (i < fmLines.length) {
@@ -220,12 +431,19 @@ function consumeBlockScalar(
       i++;
       continue;
     }
-    const indent = line.length - line.trimStart().length;
+    let spaces = 0;
+    while (spaces < line.length && line[spaces] === ' ') spaces++;
+    const nextChar = line[spaces];
     if (blockIndent === null) {
-      if (indent === 0) break;
-      blockIndent = indent;
+      if (spaces <= parentIndent) {
+        if (nextChar === '\t') valid = false;
+        break;
+      }
+      blockIndent = spaces;
+    } else if (spaces < blockIndent) {
+      if (nextChar === '\t') valid = false;
+      break;
     }
-    if (indent < blockIndent) break;
     collected.push(line.slice(blockIndent));
     i++;
   }
@@ -245,7 +463,310 @@ function consumeBlockScalar(
     result += '\n';
   }
 
-  return { value: result, nextIndex: i };
+  return { value: result, nextIndex: i, valid };
+}
+
+interface ValueParseResult<T> {
+  value: T;
+  nextIndex: number;
+  valid: boolean;
+}
+
+function isBlankLine(line: string): boolean {
+  return line.trim() === '';
+}
+
+function isCommentLine(line: string): boolean {
+  return line.trimStart().startsWith('#');
+}
+
+function leadingIndent(line: string): { indent: number; hasTab: boolean } {
+  let indent = 0;
+  let hasTab = false;
+  while (indent < line.length && (line[indent] === ' ' || line[indent] === '\t')) {
+    if (line[indent] === '\t') hasTab = true;
+    indent++;
+  }
+  return { indent, hasTab };
+}
+
+function isSequenceItemStart(trimmed: string): boolean {
+  return trimmed === '-' || /^-[ \t]/.test(trimmed);
+}
+
+function parseBlockSequence(
+  fmLines: string[],
+  startIndex: number,
+  indent: number,
+): ValueParseResult<FrontmatterArray> {
+  const items: FrontmatterArray = [];
+  let valid = true;
+  let i = startIndex;
+
+  while (i < fmLines.length) {
+    const line = fmLines[i];
+    if (isBlankLine(line)) {
+      i++;
+      continue;
+    }
+    const leading = leadingIndent(line);
+    if (leading.hasTab) {
+      valid = false;
+      i++;
+      continue;
+    }
+    if (isCommentLine(line)) {
+      i++;
+      continue;
+    }
+    if (leading.indent < indent) break;
+    if (leading.indent > indent) {
+      // Over-indented content is not owned by a preceding scalar item.
+      valid = false;
+      i++;
+      continue;
+    }
+    const trimmed = line.slice(leading.indent);
+    if (!isSequenceItemStart(trimmed)) break;
+
+    const afterDash = trimmed.slice(1);
+    let sep = 0;
+    while (sep < afterDash.length && (afterDash[sep] === ' ' || afterDash[sep] === '\t')) sep++;
+    const rest = afterDash.slice(sep);
+    const restNoComment = stripInlineComment(rest).trim();
+
+    if (restNoComment === '') {
+      // Bare "-" item: may own an indented nested block, but not a sibling item.
+      let j = i + 1;
+      while (j < fmLines.length) {
+        const next = fmLines[j];
+        if (isBlankLine(next)) {
+          j++;
+          continue;
+        }
+        const nextLeading = leadingIndent(next);
+        if (nextLeading.hasTab) break;
+        if (isCommentLine(next)) {
+          j++;
+          continue;
+        }
+        break;
+      }
+      if (j < fmLines.length) {
+        const nextLeading = leadingIndent(fmLines[j]);
+        if (!nextLeading.hasTab && nextLeading.indent > indent) {
+          const nextTrimmed = fmLines[j].slice(nextLeading.indent);
+          const child = isSequenceItemStart(nextTrimmed)
+            ? parseBlockSequence(fmLines, j, nextLeading.indent)
+            : parseBlockMapping(fmLines, j, nextLeading.indent);
+          if (!child.valid) valid = false;
+          items.push(child.value);
+          i = child.nextIndex;
+          continue;
+        }
+      }
+      items.push('');
+      i++;
+      continue;
+    }
+
+    if (/^[|>][+-]?$/.test(restNoComment)) {
+      const block = consumeBlockScalar(fmLines, i + 1, restNoComment, indent);
+      if (!block.valid) valid = false;
+      items.push(block.value);
+      i = block.nextIndex;
+      continue;
+    }
+
+    if (restNoComment.startsWith('[')) {
+      const listParsed = parseInlineList(restNoComment);
+      if (!listParsed.valid) valid = false;
+      items.push(listParsed.items);
+      i++;
+      continue;
+    }
+
+    if (restNoComment.startsWith('{')) {
+      const flow = parseFlowMapping(restNoComment);
+      if (!flow.valid) valid = false;
+      items.push(flow.value);
+      i++;
+      continue;
+    }
+
+    const kv = splitKeyValue(rest);
+    if (kv) {
+      const contentIndent = leading.indent + 1 + sep;
+      const entry = parseMappingEntry(fmLines, kv, contentIndent, i + 1);
+      const map = createMapping();
+      setMappingValue(map, entry.key, entry.value);
+      if (!entry.valid) valid = false;
+      const continuation = parseBlockMapping(fmLines, entry.nextIndex, contentIndent);
+      if (!continuation.valid) valid = false;
+      for (const [key, value] of Object.entries(continuation.value)) {
+        setMappingValue(map, key, value);
+      }
+      items.push(map);
+      i = continuation.nextIndex;
+      continue;
+    }
+
+    const scalar = parseScalar(rest);
+    if (!scalar.valid) valid = false;
+    items.push(String(scalar.value));
+    i++;
+  }
+
+  return { value: items, nextIndex: i, valid };
+}
+
+interface MappingEntryResult {
+  key: string;
+  value: FrontmatterValue;
+  nextIndex: number;
+  valid: boolean;
+}
+
+function parseMappingEntry(
+  fmLines: string[],
+  kv: { key: string; rest: string },
+  parentIndent: number,
+  childStartIndex: number,
+): MappingEntryResult {
+  const { key } = kv;
+  const rawVal = stripInlineComment(kv.rest).trim();
+
+  if (/^[|>][+-]?$/.test(rawVal)) {
+    const block = consumeBlockScalar(fmLines, childStartIndex, rawVal, parentIndent);
+    return { key, value: block.value, nextIndex: block.nextIndex, valid: block.valid };
+  }
+
+  if (rawVal === '') {
+    const child = parseBlockValue(fmLines, childStartIndex, parentIndent);
+    return { key, value: child.value, nextIndex: child.nextIndex, valid: child.valid };
+  }
+
+  if (rawVal.startsWith('[')) {
+    const listParsed = parseInlineList(rawVal);
+    return { key, value: listParsed.items, nextIndex: childStartIndex, valid: listParsed.valid };
+  }
+
+  if (rawVal.startsWith('{')) {
+    const flow = parseFlowMapping(rawVal);
+    return { key, value: flow.value, nextIndex: childStartIndex, valid: flow.valid };
+  }
+
+  const scalar = parseScalar(kv.rest);
+  return { key, value: scalar.value, nextIndex: childStartIndex, valid: scalar.valid };
+}
+
+function parseBlockMapping(
+  fmLines: string[],
+  startIndex: number,
+  indent: number,
+): ValueParseResult<FrontmatterMapping> {
+  const map = createMapping();
+  let valid = true;
+  let i = startIndex;
+
+  while (i < fmLines.length) {
+    const rawLine = fmLines[i];
+    if (isBlankLine(rawLine)) {
+      i++;
+      continue;
+    }
+
+    const leading = leadingIndent(rawLine);
+    if (leading.hasTab) {
+      valid = false;
+      i++;
+      continue;
+    }
+    if (isCommentLine(rawLine)) {
+      i++;
+      continue;
+    }
+    if (leading.indent < indent) break;
+    if (leading.indent > indent) {
+      // Unexpected indented line not owned by a nested value
+      valid = false;
+      i++;
+      continue;
+    }
+
+    const line = rawLine.slice(leading.indent);
+    if (isSequenceItemStart(line)) {
+      valid = false;
+      i++;
+      continue;
+    }
+
+    const kv = splitKeyValue(line);
+    if (!kv) {
+      valid = false;
+      i++;
+      continue;
+    }
+
+    const entry = parseMappingEntry(fmLines, kv, indent, i + 1);
+    setMappingValue(map, entry.key, entry.value);
+    if (!entry.valid) valid = false;
+    i = entry.nextIndex;
+  }
+
+  return { value: map, nextIndex: i, valid };
+}
+
+function parseBlockValue(
+  fmLines: string[],
+  startIndex: number,
+  parentIndent: number,
+): ValueParseResult<FrontmatterValue> {
+  let j = startIndex;
+  while (j < fmLines.length) {
+    const line = fmLines[j];
+    if (isBlankLine(line)) {
+      j++;
+      continue;
+    }
+    const leading = leadingIndent(line);
+    if (leading.hasTab) {
+      return { value: '', nextIndex: startIndex, valid: true };
+    }
+    if (isCommentLine(line)) {
+      j++;
+      continue;
+    }
+    break;
+  }
+  if (j >= fmLines.length) {
+    return { value: '', nextIndex: startIndex, valid: true };
+  }
+
+  const leading = leadingIndent(fmLines[j]);
+  if (leading.hasTab) {
+    return { value: '', nextIndex: startIndex, valid: true };
+  }
+
+  const trimmed = fmLines[j].slice(leading.indent);
+  const isSequence = isSequenceItemStart(trimmed);
+
+  if (leading.indent > parentIndent) {
+    if (isSequence) {
+      const seq = parseBlockSequence(fmLines, j, leading.indent);
+      return { value: seq.value, nextIndex: seq.nextIndex, valid: seq.valid };
+    }
+    const map = parseBlockMapping(fmLines, j, leading.indent);
+    return { value: map.value, nextIndex: map.nextIndex, valid: map.valid };
+  }
+
+  // YAML permits a block sequence to be indented at the same level as its key.
+  if (leading.indent === parentIndent && isSequence) {
+    const seq = parseBlockSequence(fmLines, j, leading.indent);
+    return { value: seq.value, nextIndex: seq.nextIndex, valid: seq.valid };
+  }
+
+  return { value: '', nextIndex: startIndex, valid: true };
 }
 
 export function parseFrontmatter(content: string): ParsedFrontmatter {
@@ -286,94 +807,12 @@ export function parseFrontmatter(content: string): ParsedFrontmatter {
   const body = bodyLines.join('\n');
   const bodyStartLine = closingIdx + 2;
 
-  const data: Record<string, FrontmatterValue> = {};
-  let valid = true;
-  let i = 0;
-
-  while (i < fmLines.length) {
-    const rawLine = fmLines[i];
-    const trimmed = rawLine.trim();
-    if (trimmed === '' || trimmed.startsWith('#')) {
-      i++;
-      continue;
-    }
-
-    const indent = rawLine.length - rawLine.trimStart().length;
-    if (indent > 0) {
-      // Unexpected indented line not owned by a list or block scalar
-      valid = false;
-      i++;
-      continue;
-    }
-
-    const kv = splitKeyValue(rawLine);
-    if (!kv) {
-      valid = false;
-      i++;
-      continue;
-    }
-
-    const { key } = kv;
-    const rawVal = stripInlineComment(kv.rest).trim();
-
-    if (/^[|>][+-]?$/.test(rawVal)) {
-      const block = consumeBlockScalar(fmLines, i + 1, rawVal);
-      data[key] = block.value;
-      i = block.nextIndex;
-      continue;
-    }
-
-    if (rawVal === '') {
-      // Check for block list on following lines
-      const listItems: string[] = [];
-      let j = i + 1;
-      let sawList = false;
-      while (j < fmLines.length) {
-        const nextLine = fmLines[j];
-        const nextTrimmed = nextLine.trim();
-        if (nextTrimmed === '' || nextTrimmed.startsWith('#')) {
-          j++;
-          continue;
-        }
-        const match = /^[ \t]*-[ \t]+(.*)$/.exec(nextLine);
-        if (match) {
-          sawList = true;
-          const itemParsed = parseScalar(match[1]);
-          if (!itemParsed.valid) valid = false;
-          listItems.push(String(itemParsed.value));
-          j++;
-          continue;
-        }
-        break;
-      }
-      if (sawList) {
-        data[key] = listItems;
-        i = j;
-      } else {
-        data[key] = '';
-        i++;
-      }
-      continue;
-    }
-
-    if (rawVal.startsWith('[')) {
-      const listParsed = parseInlineList(rawVal);
-      if (!listParsed.valid) valid = false;
-      data[key] = listParsed.items;
-      i++;
-      continue;
-    }
-
-    const scalar = parseScalar(kv.rest);
-    if (!scalar.valid) valid = false;
-    data[key] = scalar.value;
-    i++;
-  }
+  const parsed = parseBlockMapping(fmLines, 0, 0);
 
   return {
     hasFrontmatter: true,
-    valid,
-    data,
+    valid: parsed.valid,
+    data: parsed.value,
     body,
     bodyStartLine,
   };

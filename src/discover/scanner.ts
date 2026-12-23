@@ -148,14 +148,14 @@ function resolveInstructionTier(
     if (fm.data.alwaysApply === false) return 'conditional';
     const globs = fm.data.globs;
     if (typeof globs === 'string' && globs.trim() !== '') return 'conditional';
-    if (Array.isArray(globs) && globs.some((g) => g.trim() !== '')) return 'conditional';
+    if (Array.isArray(globs) && globs.some((g) => typeof g === 'string' && g.trim() !== '')) return 'conditional';
     return 'conditional';
   }
 
   if (spec.checkFrontmatter === 'claude-rule') {
     const paths = fm.data.paths;
     if (typeof paths === 'string' && paths.trim() !== '') return 'conditional';
-    if (Array.isArray(paths) && paths.some((p) => p.trim() !== '')) return 'conditional';
+    if (Array.isArray(paths) && paths.some((p) => typeof p === 'string' && p.trim() !== '')) return 'conditional';
     return 'always-loaded';
   }
 
@@ -167,7 +167,7 @@ function resolveInstructionTier(
   if (spec.checkFrontmatter === 'copilot-instruction') {
     const applyTo = fm.data.applyTo;
     if (typeof applyTo === 'string' && applyTo.trim() !== '') return 'conditional';
-    if (Array.isArray(applyTo) && applyTo.some((a) => a.trim() !== '')) return 'conditional';
+    if (Array.isArray(applyTo) && applyTo.some((a) => typeof a === 'string' && a.trim() !== '')) return 'conditional';
     return 'always-loaded';
   }
 
