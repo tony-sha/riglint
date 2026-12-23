@@ -125,7 +125,33 @@ The adapter records `session_start` from `thread.started.thread_id` (hashed `cod
 
 ---
 
-## 5. `riglint trace-watch`
+## 5. `riglint adapter claude-transcript`
+
+```bash
+riglint adapter claude-transcript --project ~/demo-project \
+  --trace ~/demo-project/.riglint/trace.jsonl \
+  --input ~/demo-project/.riglint/transcript.jsonl
+
+# Or stream an explicitly supplied transcript JSONL from stdin (the default when --input is omitted or -):
+cat transcript.jsonl | riglint adapter claude-transcript \
+  --project ~/demo-project --trace ~/demo-project/.riglint/trace.jsonl
+```
+
+Reads an explicitly supplied Claude Code session transcript JSONL file or stdin. It never scans `~/.claude` or any hidden directory, never recurses directories, and never merges multiple sessions. `--project` is optional and defaults to the current directory; `--trace` is required. The input must be a regular file (symlinks, directories, FIFOs, and devices are rejected) and is opened read-only with `O_NOFOLLOW` on non-Windows platforms.
+
+Input bounds: ≤32 MiB total (`CLAUDE_TRANSCRIPT_INPUT_TOO_LARGE`), ≤100,000 physical lines (`CLAUDE_TRANSCRIPT_LINE_LIMIT`), ≤4 MiB per line (oversized lines are dropped, counted in `oversizedLines`, and make the session incomplete), and ≤10,000 mapped trace events (`CLAUDE_TRANSCRIPT_EVENT_LIMIT`). Invalid UTF-8 is rejected (`CLAUDE_TRANSCRIPT_INVALID_INPUT`) before anything is written. All input is validated before the trace is touched; structure, I/O, and limit errors leave no partial trace. stdout is always silent on success; failures exit `1` with `riglint: <CODE>` only.
+
+Mapping: the first valid `sessionId` fixes the session (`hashExternalId("claude-transcript-session", raw)` = `shortHash("claude-transcript-session:" + raw)`). Main-chain turns use a non-empty `promptId` (hashed `claude-transcript-turn:<raw>`) or the `uuid` of the next main-chain user input; sidechain lines are never merged into the main turn and omit `turnId`. `Skill` tool_use blocks map to `skill_activated` (`activationMode: "trigger"`), and `mcp__<server>__<tool>` tool_use/tool_result pairs map to `mcp_called` only (never `mcp_started`), with `durationMs` derived from the pair's timestamps when both parse and `result >= start` (otherwise `0`). Duplicate tool-use IDs are deduplicated by a hashed key; results without a pending call are ignored and counted as orphan results. Pending MCP calls at EOF produce no failure event and mark the session incomplete.
+
+Completeness: a session is complete only when there are no invalid lines, oversized lines, orphan results, pending MCP calls at EOF, or lines from another `sessionId`. Complete sessions emit `session_end` (`error` when `isApiErrorMessage === true` or an API error system record is present, otherwise `ok`); incomplete sessions omit `session_end`. No valid `sessionId` yields `handled: false`, `eventsWritten: 0`, and no trace file.
+
+Allowlisted fields only: `type`, `sessionId`, `uuid`, `parentUuid`, `timestamp`, `isSidechain`, `promptId`, `isApiErrorMessage`, `message.role`, `message.content`, `message.stop_reason`, `tool_use.id`/`name`/`input.skill` (or `input.name` for `Skill` only), and `tool_result.tool_use_id`/`is_error`. Prompt text, assistant text, thinking/reasoning, tool inputs and results, `cwd`, paths, URLs, environment variables, API keys, model names, git branches, raw error messages, and raw IDs are never read into output. Unknown fields and non-allowlisted content blocks are ignored.
+
+**Known limits:** only the documented Claude Code JSONL `tool_use`/`tool_result` structures are mapped; newer/unknown line schemas are ignored and can make a session incomplete. Startup token counts are not inferred (`runtimeStartupTokens` is never written, so RL-RUN-06 stays skipped). Sidechain turns are not merged into the main turn. Re-importing the same transcript is not idempotently deduplicated across runs in v1.
+
+---
+
+## 6. `riglint trace-watch`
 
 ```bash
 riglint trace-watch ~/demo-project/.riglint/trace.jsonl ~/demo-project --once
@@ -140,7 +166,7 @@ In continuous mode only bytes before the last complete newline are analyzed, so 
 
 ---
 
-## 6. `riglint probe mcp`
+## 7. `riglint probe mcp`
 
 ```bash
 riglint probe mcp example-server ~/demo-project --timeout-ms 10000 --trace-out ~/demo-project/.riglint/probe.jsonl --json
@@ -160,7 +186,7 @@ The probe never prints the command, arguments, environment, working directory, U
 
 ---
 
-## 7. `riglint probe skill`
+## 8. `riglint probe skill`
 
 ```bash
 riglint probe skill demo-skill ~/demo-project --json --trace-out ~/demo-project/.riglint/skill-probe.jsonl
@@ -172,10 +198,10 @@ Selects a skill from the scanned inventory and reports its metadata token counts
 
 ---
 
-## 8. Errors, exit codes & trace-file safety
+## 9. Errors, exit codes & trace-file safety
 
 - Success: exit `0`. New-command failures: exit `1`, preserving the existing fixed CLI contract: configuration/usage errors print exactly `riglint: <CODE>` on stderr (no paths, raw tokens, commands, URLs, or JSON snippets), while `probe mcp` runtime failures exit `1` and emit the fixed result with `ok: false` and optional diagnostics on stdout/JSON, never raw stderr.
 - All new commands reject `--no-redact` and unrelated flags with fixed codes (`ADAPTER_INVALID_ARGUMENT`, `MCP_PROXY_INVALID_ARGS`, `WATCH_INVALID_ARGUMENT`).
-- Supported codes include `ADAPTER_INVALID_ARGUMENT`, `ADAPTER_SCAN_FAILED`, `ADAPTER_IO_ERROR`, `MCP_PROXY_INVALID_ARGS`, `MCP_PROXY_SPAWN_FAILED`, `MCP_SERVER_NOT_FOUND`, `MCP_SERVER_AMBIGUOUS`, `MCP_PROBE_UNSUPPORTED_TRANSPORT`, `MCP_PROBE_CONFIG_UNREADABLE`, `MCP_PROBE_NO_COMMAND`, `SKILL_NOT_FOUND`, `WATCH_INVALID_ARGUMENT`, `WATCH_FILE_ERROR`, `TRACE_UNREADABLE`, `TRACE_NOT_REGULAR_FILE`, `TRACE_TOO_LARGE`, `TRACE_LINE_LIMIT`, `HOOK_INVALID_INPUT`, `HOOK_INPUT_TOO_LARGE`, `CODEX_INVALID_INPUT`, `CODEX_INPUT_TOO_LARGE`, and `TRACE_WRITER_*`.
+- Supported codes include `ADAPTER_INVALID_ARGUMENT`, `ADAPTER_SCAN_FAILED`, `ADAPTER_IO_ERROR`, `MCP_PROXY_INVALID_ARGS`, `MCP_PROXY_SPAWN_FAILED`, `MCP_SERVER_NOT_FOUND`, `MCP_SERVER_AMBIGUOUS`, `MCP_PROBE_UNSUPPORTED_TRANSPORT`, `MCP_PROBE_CONFIG_UNREADABLE`, `MCP_PROBE_NO_COMMAND`, `SKILL_NOT_FOUND`, `WATCH_INVALID_ARGUMENT`, `WATCH_FILE_ERROR`, `TRACE_UNREADABLE`, `TRACE_NOT_REGULAR_FILE`, `TRACE_TOO_LARGE`, `TRACE_LINE_LIMIT`, `HOOK_INVALID_INPUT`, `HOOK_INPUT_TOO_LARGE`, `CODEX_INVALID_INPUT`, `CODEX_INPUT_TOO_LARGE`, `CLAUDE_TRANSCRIPT_INVALID_INPUT`, `CLAUDE_TRANSCRIPT_INPUT_TOO_LARGE`, `CLAUDE_TRANSCRIPT_LINE_LIMIT`, `CLAUDE_TRANSCRIPT_EVENT_LIMIT`, `CLAUDE_TRANSCRIPT_IO_ERROR`, and `TRACE_WRITER_*`.
 - **Trace writer refuses unsafe appends:** an existing trace that is corrupt, contains a half-written trailing line, duplicate sequences/event IDs, or events after session end is rejected with a fixed `TRACE_WRITER_CORRUPT_TRACE` (or related) error and left byte-for-byte unchanged. Delete or rotate a damaged trace rather than appending to it. Locks use a sibling directory with stale-lock recovery; new trace files and parent directories use owner-only permissions.
 - Trace files are bounded (10 MiB / 100,000 physical lines, 50,000 accepted events globally, 10,000 per session, 4 KiB per line). See [runtime-trace-protocol.md](runtime-trace-protocol.md) for the full protocol and adapter mapping table.

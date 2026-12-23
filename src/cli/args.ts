@@ -661,9 +661,11 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
 
     if (result.command === 'adapter') {
       if (positionals.length === 0) fail('Missing required argument.');
-      if (positionals[0] !== 'codex-exec') fail('Invalid command or subcommand.');
+      if (positionals[0] !== 'codex-exec' && positionals[0] !== 'claude-transcript') {
+        fail('Invalid command or subcommand.');
+      }
       if (positionals.length > 1) fail('Unexpected positional argument.');
-      result.subcommand = 'codex-exec';
+      result.subcommand = positionals[0];
       if (projectFlagSeen) result.targetDir = projectFlag;
       if (!traceFlagSeen || traceFlag === null) fail('Missing required argument.');
       result.tracePath = traceFlag;
@@ -818,6 +820,8 @@ export function formatHelpText(version: string): string {
     '  riglint hook claude-code --trace <file> Record Claude Code hook events from stdin',
     '  riglint adapter codex-exec --trace <file> [--input <file>]',
     '                                          Import Codex exec JSONL from stdin or a file',
+    '  riglint adapter claude-transcript --trace <file> [--input <file|->]',
+    '                                          Import Claude Code transcript JSONL from stdin or a file',
     '  riglint trace-watch <trace.jsonl> [dir] Watch a trace file and print redacted reports',
     '  riglint probe mcp <server> [dir]        Run an explicit MCP startup/tools probe',
     '  riglint probe skill <skill> [dir]       Inspect a skill bundle without executing it',
