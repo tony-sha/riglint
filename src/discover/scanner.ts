@@ -27,6 +27,7 @@ import {
   isOsJunk,
   isSensitivePath,
   matchProjectInstruction,
+  normalizeForCompare,
   resolveConfigDirs,
   resolveHomeDir,
   toPosixPath,
@@ -119,6 +120,18 @@ function getInodeKey(absPath: string): string | null {
   }
 }
 
+function tryRealpath(absPath: string): string | null {
+  try {
+    return fs.realpathSync(absPath);
+  } catch {
+    return null;
+  }
+}
+
+function canonicalKey(scope: AssetScope, realPath: string): string {
+  return `${scope}:${normalizeForCompare(realPath)}`;
+}
+
 function normalizeLf(raw: string): string {
   return raw.replace(/\r\n?/g, '\n');
 }
@@ -182,7 +195,10 @@ interface ScanContext {
   seenInstructionIds: Set<string>;
   skills: SkillRecord[];
   seenSkillIds: Set<string>;
+  seenSkillRootRealpaths: Set<string>;
   mcpServers: McpServerRecord[];
+  seenMcpConfigRealpaths: Set<string>;
+  seenInstructionRealpaths: Set<string>;
   existingRelPaths: Set<string>;
   scanTruncated: boolean;
   hasPackageJson: boolean;
@@ -216,12 +232,17 @@ function readInstructionFile(
 
   if (isSensitivePath(resolvedReal)) return;
 
+  const canonicalInstructionKey = canonicalKey(scope, resolvedReal);
+  if (ctx.seenInstructionRealpaths.has(canonicalInstructionKey)) return;
+
   const displayPath = formatDisplayPath(absPath, scope, ctx.projectRoot, ctx.homeDir);
   const id = shortHash(`${scope}:${agent}:${displayPath}`);
   if (ctx.seenInstructionIds.has(id)) return;
 
   const readRes = readBoundedFile(resolvedReal, MAX_TEXT_FILE_BYTES);
   if (!readRes) return;
+
+  ctx.seenInstructionRealpaths.add(canonicalInstructionKey);
 
   if (readRes.truncated) {
     ctx.skippedTooLarge.add(displayPath);
@@ -533,6 +554,10 @@ function scanSkillsRoot(
   }
   if (!rootStat.isDirectory()) return;
 
+  const rootCanonicalKey = canonicalKey(scope, rootReal);
+  if (ctx.seenSkillRootRealpaths.has(rootCanonicalKey)) return;
+  ctx.seenSkillRootRealpaths.add(rootCanonicalKey);
+
   const rootViaSymlink = rootLstat.isSymbolicLink();
   const ancestors = new Set<string>();
   const rootInode = getInodeKey(rootReal);
@@ -834,7 +859,10 @@ export function scanRig(options: ScanRigOptions = {}): RigInventory {
     seenInstructionIds: new Set<string>(),
     skills: [],
     seenSkillIds: new Set<string>(),
+    seenSkillRootRealpaths: new Set<string>(),
     mcpServers: [],
+    seenMcpConfigRealpaths: new Set<string>(),
+    seenInstructionRealpaths: new Set<string>(),
     existingRelPaths: new Set<string>(),
     scanTruncated: false,
     hasPackageJson: false,
@@ -893,6 +921,14 @@ export function scanRig(options: ScanRigOptions = {}): RigInventory {
     const globalMcpSpecs = getGlobalMcpConfigSpecs(dirs);
     for (let i = 0; i < globalMcpSpecs.length; i++) {
       const spec = globalMcpSpecs[i];
+      if (isSensitivePath(spec.absPath)) continue;
+      const configReal = tryRealpath(spec.absPath);
+      const configKey =
+        configReal !== null && !isSensitivePath(configReal)
+          ? canonicalKey('global', configReal)
+          : null;
+      if (configKey !== null && ctx.seenMcpConfigRealpaths.has(configKey)) continue;
+      if (configKey !== null) ctx.seenMcpConfigRealpaths.add(configKey);
       const parsed = parseMcpConfigFile({
         absPath: spec.absPath,
         agent: spec.agent,
@@ -931,8 +967,22 @@ export function scanRig(options: ScanRigOptions = {}): RigInventory {
     // Project MCP configs
     for (let i = 0; i < PROJECT_MCP_CONFIGS.length; i++) {
       const spec = PROJECT_MCP_CONFIGS[i];
+      const configAbsPath = path.join(projectRoot, spec.relPath);
+      let configKey: string | null = null;
+      if (!isSensitivePath(configAbsPath)) {
+        const configReal = tryRealpath(configAbsPath);
+        if (
+          configReal !== null &&
+          isContainedInRoot(projectRootReal, configReal) &&
+          !isSensitivePath(configReal)
+        ) {
+          configKey = canonicalKey('project', configReal);
+        }
+      }
+      if (configKey !== null && ctx.seenMcpConfigRealpaths.has(configKey)) continue;
+      if (configKey !== null) ctx.seenMcpConfigRealpaths.add(configKey);
       const parsed = parseMcpConfigFile({
-        absPath: path.join(projectRoot, spec.relPath),
+        absPath: configAbsPath,
         agent: spec.agent,
         scope: 'project',
         format: spec.format,
@@ -993,7 +1043,10 @@ export function scanSkillDir(skillDir: string, options: ScanSkillDirOptions = {}
     seenInstructionIds: new Set<string>(),
     skills: [],
     seenSkillIds: new Set<string>(),
+    seenSkillRootRealpaths: new Set<string>(),
     mcpServers: [],
+    seenMcpConfigRealpaths: new Set<string>(),
+    seenInstructionRealpaths: new Set<string>(),
     existingRelPaths: new Set<string>(),
     scanTruncated: false,
     hasPackageJson: false,
