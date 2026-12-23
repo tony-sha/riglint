@@ -471,17 +471,17 @@ describe('References analyzer (RL-REF-01..02)', () => {
       scanTruncated: true,
       skills: [
         makeSkill({
-          name: 'tldraw-migrate',
-          path: '.agents/skills/tldraw-migrate/SKILL.md',
+          name: 'legacy-export-migrate',
+          path: '.agents/skills/legacy-export-migrate/SKILL.md',
           scope: 'project',
-          bodyContent: 'See [release notes](references/tldraw-releases.txt) and [url](URL).',
+          bodyContent: 'See [release notes](references/migration-notes.txt) and [url](URL).',
           bundleFiles: [{ relPath: 'SKILL.md', kind: 'skill', bytes: 10, hash: 'h', truncated: false }],
         }),
       ],
     });
     const refs = analyzeReferences(inv).filter((f) => f.ruleId === 'RL-REF-01');
     expect(refs).toHaveLength(1);
-    expect(refs[0].evidence).toContain('tldraw-releases.txt');
+    expect(refs[0].evidence).toContain('migration-notes.txt');
   });
 });
 

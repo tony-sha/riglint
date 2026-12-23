@@ -179,23 +179,23 @@ describe('RL-CON-01 negation scope precision (v0.2.1 false-positive fixes)', () 
   }
 
   it('does not forbid a package manager when NOT governs a specific "tool run script" command', () => {
-    // FP class 1 (cline): positive "bun run compile", negated "NOT bun run build".
-    const cline = makeFile(
+    // A positive specific script and a negated different script must not ban bun.
+    const negatedBuild = makeFile(
       'CLAUDE.md',
       '**Build**: `bun run compile` — NOT `bun run build`.',
     );
-    expect(errorsFor([cline])).toHaveLength(0);
+    expect(errorsFor([negatedBuild])).toHaveLength(0);
 
     // The same clause paired with an explicit positive tool policy must stay clean.
-    const clineCross = [
-      cline,
+    const crossFile = [
+      negatedBuild,
       makeFile('AGENTS.md', 'Always use bun for this project.', { agent: 'agents' }),
     ];
-    expect(errorsFor(clineCross)).toHaveLength(0);
+    expect(errorsFor(crossFile)).toHaveLength(0);
   });
 
   it('does not generalize "Do NOT run <pm> run <script> or <script>" to forbid(<pm>)', () => {
-    // FP class 2 (humanlayer): negated specific lint/format scripts.
+    // Negated specific lint/format scripts must not generalize to a tool ban.
     const ban =
       'Do NOT run `bun run lint` or `bun run format` directly unless you specifically need to read the warnings.';
     const positive = 'Run `bun run typecheck` and `bun run test:learning` to validate changes.';
@@ -207,19 +207,19 @@ describe('RL-CON-01 negation scope precision (v0.2.1 false-positive fixes)', () 
       ]),
     ).toHaveLength(0);
 
-    // documenso: "Do not run npm run build" is a script-scoped ban.
-    const documenso = [
+    // "Do not run npm run build" is a script-scoped ban.
+    const scriptScopedBuild = [
       makeFile(
         'AGENTS.md',
         'npm run build - Build all packages.\n**Important:** Do not run `npm run build` to verify changes unless explicitly asked.',
         { agent: 'agents' },
       ),
     ];
-    expect(errorsFor(documenso)).toHaveLength(0);
+    expect(errorsFor(scriptScopedBuild)).toHaveLength(0);
   });
 
   it('does not let a bare NOT over a script reference taint the package manager', () => {
-    // humanlayer learning-tests: "NOT part of bun run test" (NOT governs "part of").
+    // "NOT part of bun run test": NOT governs "part of", not the test script.
     const text =
       'These tests are NOT part of `bun run test` or CI on purpose: there is no `test` script in this package.\n' +
       'Run `bun run typecheck` before opening a PR.';
@@ -227,8 +227,8 @@ describe('RL-CON-01 negation scope precision (v0.2.1 false-positive fixes)', () 
   });
 
   it('does not forbid a runner when "do not" governs a different/elliptical object', () => {
-    // FP class 3 (modelcontextprotocol servers): pytest is the positive subject;
-    // trailing "do not" is elliptical and its object is the coverage suite.
+    // pytest is the positive subject; trailing "do not" is elliptical and its
+    // object is the coverage suite.
     const elliptical =
       'Python servers use pytest for tests. `test`, `validate` and `uv run pytest` stay fast and do not.';
     expect(errorsFor([makeFile('AGENTS.md', elliptical)])).toHaveLength(0);
@@ -247,20 +247,20 @@ describe('RL-CON-01 negation scope precision (v0.2.1 false-positive fixes)', () 
   });
 
   it('does not bridge a negation across an em-dash into a positive tool clause', () => {
-    // FP class 4 (sst opencode): "Never edit or sync ... — run bun run ... catalog".
-    const opencode =
+    // A negation before an em-dash must not bridge to the positive run clause.
+    const emDashClause =
       'Never edit or sync them by hand—run `bun run --cwd packages/ai catalog` (or `bun run catalog` in `packages/ai`).';
-    expect(errorsFor([makeFile('AGENTS.md', opencode)])).toHaveLength(0);
+    expect(errorsFor([makeFile('AGENTS.md', emDashClause)])).toHaveLength(0);
     expect(
       errorsFor([
-        makeFile('AGENTS.md', opencode, { agent: 'agents' }),
+        makeFile('AGENTS.md', emDashClause, { agent: 'agents' }),
         makeFile('CLAUDE.md', 'Run `cargo test` and `bun test` in packages/ai.'),
       ]),
     ).toHaveLength(0);
   });
 
   it('does not treat "do not apply to <pm>/ directory" as a package-manager ban', () => {
-    const text = 'These conventions do not apply to Rust code in `pnpm/` or `pnpr/`.';
+    const text = 'These conventions do not apply to Rust code in `pnpm/` or `native-core/`.';
     expect(
       errorsFor([
         makeFile('AGENTS.md', text, { agent: 'agents' }),
