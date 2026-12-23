@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"thread-raw-secret-002"}
+{"type":"item.started","item":{"type":"mcp_tool_call","id":"pend-1","server":"alpha"}}
+{"type":"item.started","item":{"type":"mcp_tool_call","id":"pend-2","server":"beta"}}
+{"type":"item.completed","item":{"type":"mcp_tool_call","id":"fail-1","server":"alpha","status":"failed","duration_ms":5,"error":{"message":"ERROR_SECRET"}}}
+{"type":"item.completed","item":{"type":"mcp_tool_call","id":"unk-1","item_type":"mcp_tool_call","server":"beta","status":"in_progress","duration_ms":-1}}
+{"type":"turn.failed","error":{"message":"TURN_ERROR_SECRET"}}
+{"type":"turn.completed"}

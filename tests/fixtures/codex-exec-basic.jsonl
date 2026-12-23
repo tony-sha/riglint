@@ -1,0 +1,10 @@
+{"type":"thread.started","thread_id":"thread-raw-secret-001"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"item_type":"mcp_tool_call","id":"call-1","server":"alpha","arguments":{"token":"ARG_SECRET"},"result":null,"error":null}}
+{"type":"item.completed","item":{"item_type":"mcp_tool_call","id":"call-1","server":"alpha","status":"completed","duration_ms":42.9,"result":{"secret":"RESULT_SECRET"},"error":null}}
+{"type":"item.completed","item":{"item_type":"mcp_tool_call","id":"call-1","server":"alpha","status":"failed","duration_ms":999}}
+{"type":"item.started","item":{"item_type":"mcp_tool_call","id":"call-2","server":"beta","error":null}}
+{"type":"item.completed","item":{"item_type":"mcp_tool_call","id":"call-2","server":"beta","error":null,"durationMs":120}}
+{"type":"item.completed","item":{"item_type":"mcp_tool_call","server":"beta","status":"interrupted","duration":300}}
+{"type":"agent_message","item":{"type":"agent_message","text":"AGENT_TEXT_SECRET"}}
+{"type":"reasoning","text":"REASONING_SECRET"}
