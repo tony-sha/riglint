@@ -1,9 +1,18 @@
 // CLI command execution for riglint (Node >= 20, zero runtime deps)
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { Readable } from 'node:stream';
+import type { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { runClaudeHook } from '../adapters/claude-hook.js';
+import { runCodexExecAdapter } from '../adapters/codex-exec.js';
+import { createAdapterContext, getLocalRedactOptions } from '../adapters/context.js';
+import { AdapterError, TraceWriterError } from '../adapters/errors.js';
+import { runMcpProbe } from '../adapters/mcp-probe.js';
+import { runMcpProxy } from '../adapters/mcp-proxy.js';
+import { writeAdapterOutputFile } from '../adapters/output-file.js';
+import { runSkillProbe } from '../adapters/skill-probe.js';
 import { auditInventory } from '../analyze/index.js';
 import { scanRig, scanSkillDir } from '../discover/index.js';
 import { formatMarkdownReport, formatSarifReport, formatTerminalReport } from '../format/index.js';
@@ -20,10 +29,11 @@ import { getPresetInventory } from '../presets/index.js';
 import { renderHtmlReport } from '../render/index.js';
 import { renderTraceHtmlReport } from '../render/trace-html.js';
 import { analyzeRuntimeTrace } from '../trace/analyze.js';
-import { filterInventory } from '../trace/fingerprint.js';
+import { filterInventory, getBaselineManifest } from '../trace/fingerprint.js';
 import { readTraceFile } from '../trace/file.js';
 import { redactTraceReport } from '../trace/redact.js';
-import type { AuditOptions, RedactOptions, ReportLocale, RigInventory, RigLintReport } from '../types/index.js';
+import { watchTrace } from '../trace/watch.js';
+import type { AuditOptions, ReportLocale, RigInventory, RigLintReport } from '../types/index.js';
 import { TraceInputError, type RigLintTraceReport } from '../types/runtime.js';
 import { redactReport } from '../utils/index.js';
 import { CliArgError, formatHelpText, parseCliArgs, type ParsedCliArgs } from './args.js';
@@ -34,6 +44,9 @@ export interface CliIo {
   isTty: boolean;
   env: Record<string, string | undefined>;
   cwd: string;
+  stdin?: Readable | string | Buffer;
+  stdoutStream?: Writable;
+  stderrStream?: Writable;
 }
 
 const DEFAULT_VERSION = '0.1.1';
@@ -51,29 +64,6 @@ export function readPackageVersion(): string {
   } catch {
     return DEFAULT_VERSION;
   }
-}
-
-function getLocalRedactOptions(inventory: RigInventory): RedactOptions {
-  const homeDirs: string[] = [];
-  if (inventory.homeDir) {
-    homeDirs.push(inventory.homeDir);
-  }
-  try {
-    const osHome = os.homedir();
-    if (osHome && !homeDirs.includes(osHome)) {
-      homeDirs.push(osHome);
-    }
-  } catch {
-    // ignore
-  }
-  let username: string | undefined;
-  try {
-    const info = os.userInfo();
-    if (info.username) username = info.username;
-  } catch {
-    username = undefined;
-  }
-  return { homeDirs, username };
 }
 
 function writeFileSafe(filePath: string, content: string): void {
@@ -215,6 +205,418 @@ function fixedTraceInputError(err: unknown): string {
   return 'Failed to read or analyze the trace file.';
 }
 
+const MAX_HOOK_INPUT_BYTES = 1_048_576;
+const MAX_CODEX_INPUT_BYTES = 10_485_760;
+
+function fixedFailureCode(err: unknown, fallback: string): string {
+  if (err instanceof AdapterError || err instanceof TraceWriterError) {
+    return err.code;
+  }
+  return fallback;
+}
+
+function writeFixedFailure(io: CliIo, code: string): void {
+  io.stderr(`riglint: ${code}\n`);
+}
+
+function resolveDirArg(io: CliIo, targetDir: string | null): string {
+  return path.resolve(io.cwd, targetDir ?? '.');
+}
+
+async function readStdinBounded(
+  io: CliIo,
+  maxBytes: number,
+  tooLargeCode: 'HOOK_INPUT_TOO_LARGE' | 'CODEX_INPUT_TOO_LARGE',
+): Promise<Buffer> {
+  const source = io.stdin ?? process.stdin;
+  if (typeof source === 'string') {
+    const buffer = Buffer.from(source, 'utf8');
+    if (buffer.length > maxBytes) throw new AdapterError(tooLargeCode);
+    return buffer;
+  }
+  if (Buffer.isBuffer(source)) {
+    if (source.length > maxBytes) throw new AdapterError(tooLargeCode);
+    return source;
+  }
+
+  return await new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+
+    const cleanup = (): void => {
+      source.off('data', onData);
+      source.off('end', onEnd);
+      source.off('error', onError);
+      source.off('close', onClose);
+    };
+
+    const fail = (code: string): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        if (typeof source.destroy === 'function' && !source.destroyed) source.destroy();
+      } catch {
+        // Best-effort stop; the bounded read is already complete.
+      }
+      reject(new AdapterError(code as 'ADAPTER_IO_ERROR'));
+    };
+
+    const onData = (chunk: Buffer | string): void => {
+      if (settled) return;
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += bytes.length;
+      if (total > maxBytes) {
+        fail(tooLargeCode);
+        return;
+      }
+      chunks.push(bytes);
+    };
+    const onEnd = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks));
+    };
+    const onClose = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks));
+    };
+    const onError = (): void => {
+      fail('ADAPTER_IO_ERROR');
+    };
+
+    if (source.readableEnded) {
+      resolve(Buffer.alloc(0));
+      return;
+    }
+    source.on('data', onData);
+    source.on('end', onEnd);
+    source.on('error', onError);
+    source.on('close', onClose);
+  });
+}
+
+function decodeUtf8Strict(
+  bytes: Buffer,
+  invalidCode: 'HOOK_INVALID_INPUT' | 'CODEX_INVALID_INPUT',
+  ignoreBom: boolean,
+): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: ignoreBom }).decode(bytes);
+  } catch {
+    throw new AdapterError(invalidCode);
+  }
+}
+
+function readRegularFileBounded(filePath: string, maxBytes: number): Buffer {
+  let fd: number | null = null;
+  try {
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(filePath);
+    } catch {
+      throw new AdapterError('ADAPTER_IO_ERROR');
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new AdapterError('CODEX_INVALID_INPUT');
+    }
+    const flags =
+      fs.constants.O_RDONLY |
+      (process.platform === 'win32' ? 0 : (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      fd = fs.openSync(filePath, flags);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+        throw new AdapterError('CODEX_INVALID_INPUT');
+      }
+      throw new AdapterError('ADAPTER_IO_ERROR');
+    }
+    let fst: fs.Stats;
+    try {
+      fst = fs.fstatSync(fd);
+    } catch {
+      throw new AdapterError('ADAPTER_IO_ERROR');
+    }
+    if (!fst.isFile()) throw new AdapterError('CODEX_INVALID_INPUT');
+    if (fst.size > maxBytes) throw new AdapterError('CODEX_INPUT_TOO_LARGE');
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const scratch = Buffer.allocUnsafe(65_536);
+    for (;;) {
+      let read: number;
+      try {
+        read = fs.readSync(fd, scratch, 0, scratch.length, null);
+      } catch {
+        throw new AdapterError('ADAPTER_IO_ERROR');
+      }
+      if (read === 0) break;
+      total += read;
+      if (total > maxBytes) throw new AdapterError('CODEX_INPUT_TOO_LARGE');
+      chunks.push(Buffer.from(scratch.subarray(0, read)));
+    }
+    return Buffer.concat(chunks);
+  } catch (err) {
+    if (err instanceof AdapterError) throw err;
+    throw new AdapterError('ADAPTER_IO_ERROR');
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+  }
+}
+
+function formatMcpProbeSummary(result: Awaited<ReturnType<typeof runMcpProbe>>): string {
+  const lines = [
+    `ok: ${result.ok}`,
+    `serverRef: ${result.serverRef}`,
+    `displayPath: ${result.displayPath}`,
+    `transport: ${result.transport}`,
+    `startupMs: ${result.startupMs}`,
+    `toolsListMs: ${result.toolsListMs}`,
+    `toolCount: ${result.toolCount}`,
+    `schemaTokenEstimate: ${result.schemaTokenEstimate}`,
+  ];
+  if (result.failureCode !== undefined) lines.push(`failureCode: ${result.failureCode}`);
+  return `${lines.join('\n')}\n`;
+}
+
+function formatSkillProbeSummary(result: ReturnType<typeof runSkillProbe>): string {
+  return `${[
+    `ok: ${result.ok}`,
+    `skillRef: ${result.skillRef}`,
+    `displayPath: ${result.displayPath}`,
+    `metaTokens: ${result.metaTokens}`,
+    `bodyTokens: ${result.bodyTokens}`,
+    `totalTokens: ${result.totalTokens}`,
+    `bundleFiles: ${result.bundleFiles}`,
+    `hasReferences: ${result.hasReferences}`,
+    `frontmatterValid: ${result.frontmatterValid}`,
+    `truncated: ${result.truncated}`,
+  ].join('\n')}\n`;
+}
+
+function runManifestCli(args: ParsedCliArgs, io: CliIo): number {
+  try {
+    const projectDir = resolveDirArg(io, args.targetDir);
+    const context = createAdapterContext({ projectDir, env: io.env });
+    const manifest = getBaselineManifest(
+      context.fullInventory,
+      getLocalRedactOptions(context.fullInventory),
+    );
+    const content = `${JSON.stringify(manifest, null, 2)}\n`;
+    if (args.outPath !== null) {
+      writeAdapterOutputFile(path.resolve(io.cwd, args.outPath), content, projectDir);
+    }
+    io.stdout(content);
+    return 0;
+  } catch (err) {
+    writeFixedFailure(io, fixedFailureCode(err, 'ADAPTER_SCAN_FAILED'));
+    return 1;
+  }
+}
+
+async function runMcpProxyCli(args: ParsedCliArgs, io: CliIo): Promise<number> {
+  const controller = new AbortController();
+  const onSignal = (): void => {
+    controller.abort();
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  try {
+    const projectDir = resolveDirArg(io, args.targetDir);
+    const tracePath = path.resolve(io.cwd, args.tracePath ?? '');
+    const rawInput = io.stdin ?? process.stdin;
+    const input =
+      typeof rawInput === 'string' || Buffer.isBuffer(rawInput)
+        ? Readable.from([rawInput])
+        : rawInput;
+    const result = await runMcpProxy({
+      projectDir,
+      tracePath,
+      serverName: args.serverName ?? '',
+      command: args.passthrough[0] ?? '',
+      args: args.passthrough.slice(1),
+      input,
+      output: io.stdoutStream ?? process.stdout,
+      error: io.stderrStream ?? process.stderr,
+      signal: controller.signal,
+      env: io.env,
+      ...(args.agent === null ? {} : { agent: args.agent }),
+      ...(args.scope === null ? {} : { scope: args.scope }),
+      ...(args.startupTimeoutMs === null ? {} : { startupTimeoutMs: args.startupTimeoutMs }),
+    });
+    return result.exitCode;
+  } catch (err) {
+    writeFixedFailure(io, fixedFailureCode(err, 'MCP_PROXY_INVALID_ARGS'));
+    return 1;
+  } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+  }
+}
+
+async function runHookCli(args: ParsedCliArgs, io: CliIo): Promise<number> {
+  try {
+    const bytes = await readStdinBounded(io, MAX_HOOK_INPUT_BYTES, 'HOOK_INPUT_TOO_LARGE');
+    const inputText = decodeUtf8Strict(bytes, 'HOOK_INVALID_INPUT', false);
+    runClaudeHook({
+      projectDir: resolveDirArg(io, args.targetDir),
+      tracePath: path.resolve(io.cwd, args.tracePath ?? ''),
+      inputText,
+      env: io.env,
+    });
+    return 0;
+  } catch (err) {
+    writeFixedFailure(io, fixedFailureCode(err, 'ADAPTER_IO_ERROR'));
+    return 1;
+  }
+}
+
+async function runCodexExecCli(args: ParsedCliArgs, io: CliIo): Promise<number> {
+  try {
+    let bytes: Buffer;
+    if (args.inputPath === null || args.inputPath === '-') {
+      bytes = await readStdinBounded(io, MAX_CODEX_INPUT_BYTES, 'CODEX_INPUT_TOO_LARGE');
+    } else {
+      bytes = readRegularFileBounded(
+        path.resolve(io.cwd, args.inputPath),
+        MAX_CODEX_INPUT_BYTES,
+      );
+    }
+    const inputText = decodeUtf8Strict(bytes, 'CODEX_INVALID_INPUT', true);
+    runCodexExecAdapter({
+      projectDir: resolveDirArg(io, args.targetDir),
+      tracePath: path.resolve(io.cwd, args.tracePath ?? ''),
+      inputText,
+      env: io.env,
+    });
+    return 0;
+  } catch (err) {
+    writeFixedFailure(io, fixedFailureCode(err, 'ADAPTER_IO_ERROR'));
+    return 1;
+  }
+}
+
+function resolveWatchLocale(args: ParsedCliArgs, projectDir: string, io: CliIo): ReportLocale {
+  if (args.lang === 'en' || args.lang === 'zh-CN') return args.lang;
+  try {
+    if (io.env.RIGLINT_LANG && io.env.RIGLINT_LANG.trim() !== '') {
+      const envLang = normalizeLocaleOption(io.env.RIGLINT_LANG);
+      if (envLang !== 'auto') return envLang;
+    }
+    try {
+      const inventory = scanRig({
+        projectRoot: projectDir,
+        includeProject: true,
+        includeGlobal: true,
+        env: io.env,
+      });
+      const stats = detectLocaleStatsFromTexts(collectInventoryLocaleTexts(inventory));
+      if (stats.cjkChars > 0 || stats.latinLetters > 0) return stats.locale;
+    } catch {
+      // watchTrace will report the authoritative scan error.
+    }
+    const sysLocale = (io.env.LC_ALL || io.env.LANG || '').trim().toLowerCase();
+    if (sysLocale.startsWith('zh')) return 'zh-CN';
+    return 'en';
+  } catch {
+    return 'en';
+  }
+}
+
+async function runTraceWatchCli(args: ParsedCliArgs, io: CliIo): Promise<number> {
+  const controller = new AbortController();
+  const onSignal = (): void => {
+    controller.abort();
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  try {
+    const projectDir = resolveDirArg(io, args.targetDir);
+    const tracePath = path.resolve(io.cwd, args.tracePath ?? '');
+    const locale = resolveWatchLocale(args, projectDir, io);
+    await watchTrace({
+      tracePath,
+      projectDir,
+      intervalMs: args.intervalMs ?? undefined,
+      once: args.once,
+      maxUpdates: args.maxUpdates ?? undefined,
+      json: args.json,
+      locale,
+      projectOnly: args.projectOnly,
+      globalOnly: args.globalOnly,
+      signal: controller.signal,
+      env: io.env,
+      onUpdate: (text: string) => {
+        io.stdout(`${text}\n`);
+      },
+    });
+    return 0;
+  } catch (err) {
+    writeFixedFailure(io, fixedFailureCode(err, 'WATCH_FILE_ERROR'));
+    return 1;
+  } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+  }
+}
+
+async function runProbeMcpCli(
+  args: ParsedCliArgs,
+  io: CliIo,
+  version: string,
+): Promise<number> {
+  try {
+    const result = await runMcpProbe({
+      projectDir: resolveDirArg(io, args.targetDir),
+      serverName: args.serverName ?? '',
+      toolVersion: version,
+      env: io.env,
+      ...(args.agent === null ? {} : { agent: args.agent }),
+      ...(args.scope === null ? {} : { scope: args.scope }),
+      ...(args.framing === null ? {} : { framing: args.framing }),
+      ...(args.timeoutMs === null ? {} : { timeoutMs: args.timeoutMs }),
+      ...(args.traceOutPath === null
+        ? {}
+        : { traceOutPath: path.resolve(io.cwd, args.traceOutPath) }),
+    });
+    io.stdout(args.json ? `${JSON.stringify(result)}\n` : formatMcpProbeSummary(result));
+    return result.ok ? 0 : 1;
+  } catch (err) {
+    writeFixedFailure(io, fixedFailureCode(err, 'ADAPTER_SCAN_FAILED'));
+    return 1;
+  }
+}
+
+function runProbeSkillCli(args: ParsedCliArgs, io: CliIo): number {
+  try {
+    const result = runSkillProbe({
+      projectDir: resolveDirArg(io, args.targetDir),
+      skillName: args.skillName ?? '',
+      env: io.env,
+      ...(args.agent === null ? {} : { agent: args.agent }),
+      ...(args.scope === null ? {} : { scope: args.scope }),
+      ...(args.traceOutPath === null
+        ? {}
+        : { traceOutPath: path.resolve(io.cwd, args.traceOutPath) }),
+    });
+    io.stdout(args.json ? `${JSON.stringify(result)}\n` : formatSkillProbeSummary(result));
+    return 0;
+  } catch (err) {
+    writeFixedFailure(io, fixedFailureCode(err, 'ADAPTER_SCAN_FAILED'));
+    return 1;
+  }
+}
+
 async function runTraceCli(args: ParsedCliArgs, io: CliIo, version: string): Promise<number> {
   if (args.tracePath === null) {
     io.stderr('riglint error: Missing <trace.jsonl> argument for trace command.\n');
@@ -351,6 +753,9 @@ export async function runCli(argv: readonly string[], customIo?: Partial<CliIo>)
     isTty: customIo?.isTty ?? Boolean(process.stdout.isTTY),
     env: customIo?.env ?? process.env,
     cwd: customIo?.cwd ?? process.cwd(),
+    stdin: customIo?.stdin ?? process.stdin,
+    stdoutStream: customIo?.stdoutStream ?? process.stdout,
+    stderrStream: customIo?.stderrStream ?? process.stderr,
   };
 
   const version = readPackageVersion();
@@ -358,6 +763,10 @@ export async function runCli(argv: readonly string[], customIo?: Partial<CliIo>)
   try {
     args = parseCliArgs(argv);
   } catch (err) {
+    if (err instanceof CliArgError && err.code !== undefined) {
+      io.stderr(`riglint: ${err.code}\n`);
+      return 1;
+    }
     const message = err instanceof Error ? err.message : String(err);
     io.stderr(`riglint error: ${message}\n`);
     return 1;
@@ -370,6 +779,28 @@ export async function runCli(argv: readonly string[], customIo?: Partial<CliIo>)
   if (args.version) {
     io.stdout(`${version}\n`);
     return 0;
+  }
+
+  if (args.command === 'manifest') {
+    return runManifestCli(args, io);
+  }
+  if (args.command === 'mcp-proxy') {
+    return await runMcpProxyCli(args, io);
+  }
+  if (args.command === 'hook') {
+    return await runHookCli(args, io);
+  }
+  if (args.command === 'adapter') {
+    return await runCodexExecCli(args, io);
+  }
+  if (args.command === 'trace-watch') {
+    return await runTraceWatchCli(args, io);
+  }
+  if (args.command === 'probe') {
+    if (args.subcommand === 'skill') {
+      return runProbeSkillCli(args, io);
+    }
+    return await runProbeMcpCli(args, io, version);
   }
 
   if (args.command === 'mcp') {

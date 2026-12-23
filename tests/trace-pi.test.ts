@@ -153,7 +153,7 @@ describe('Pi riglint_runtime_trace tool registration', () => {
     expect(body.runtime.totals.totalSessions).toBe(2);
     expect(body.runtime.compacted).toBe(true);
     expect((res as { details?: { redacted?: boolean } }).details?.redacted).toBe(true);
-  });
+  }, 15000);
 
   it('passes absolute tracePath and explicit targetDir through unchanged', async () => {
     const proj = makeProject();

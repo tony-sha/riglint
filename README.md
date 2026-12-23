@@ -70,6 +70,13 @@ riglint skill-check <skill-dir>         # Audit a single SKILL.md directory
 riglint preset bloated-monorepo         # Run built-in synthetic presets
 riglint mcp [--output-dir <dir>]        # Start dual-framing stdio MCP server
 riglint trace <trace.jsonl> [dir]       # Analyze an agent runtime trace vs the baseline
+riglint manifest [dir] [--out <path>]   # Print or atomically write the deterministic baseline manifest
+riglint mcp-proxy --server <name> --trace <file> -- <cmd> [args...]  # Transparent stdio MCP proxy recorder
+riglint hook claude-code --trace <file> # Claude Code hook adapter (JSON on stdin)
+riglint adapter codex-exec --trace <file> [--input <file>]           # Codex exec JSONL adapter
+riglint trace-watch <trace.jsonl> [dir] # Re-analyze a growing trace file
+riglint probe mcp <server-name> [dir]   # Explicit MCP startup + tools/list probe
+riglint probe skill <skill-name> [dir]  # Explicit skill metadata probe (no script execution)
 ```
 
 Common flags:
@@ -82,7 +89,7 @@ Common flags:
 - `--json` / `--markdown` / `--sarif` — emit redacted output to stdout
 - `--html <path>` / `--json-out <path>` / `--sarif-out <path>` — write redacted report files
 - `--deterministic` — omit wall-clock timestamps for byte-identical artifacts
-- `--no-redact` — disable redaction for **local terminal display only** (hard-rejected with exit code `1` on `--html`, `--markdown`, `--sarif`, `--json`, `--json-out`, `--sarif-out`, and `mcp`)
+- `--no-redact` — disable redaction for **local terminal display only** (hard-rejected with exit code `1` on `--html`, `--markdown`, `--sarif`, `--json`, `--json-out`, `--sarif-out`, `mcp`, and every Phase 2–3 command)
 
 Exit codes: `0` pass · `1` usage/security/runtime error · `2` strict gate failure.
 
@@ -104,6 +111,39 @@ riglint trace run.jsonl /path/to/project --project-only --lang zh-CN
 The trace protocol is a flat, allowlisted JSONL event format (six event kinds, ≤16 fields per line, ≤4 KiB/line, ≤10 MiB / 100,000 lines per file). Malformed lines are counted as `droppedEvents` and never abort the scan; file-level input errors exit `1` with fixed messages that never echo the path or line content. Gates for `trace` use the dedicated `evaluateTraceExitCode`: `--strict`/`--fail-on error` gate static + dynamic `error`s, `--fail-on warn` also gates `warn`s (and implies `--strict`), and `--min-score` applies only to `baseline.score.total`. Baseline mismatch is a diagnostic, not a gate.
 
 See [`skills/riglint/references/runtime-trace-protocol.md`](skills/riglint/references/runtime-trace-protocol.md) for the full event allowlist, budgets, the `baselineFingerprint` algorithm, and a synthetic example.
+
+---
+
+## Real Adapters, Live Watch & Active Probes (Phases 2–3)
+
+Phases 2–3 add explicit producers and consumers for the same trace protocol, without changing the 18 static rules or the six runtime rules:
+
+```bash
+# Capture a deterministic baseline manifest (or atomically write it with --out)
+riglint manifest . --out .riglint/manifest.json
+
+# Wrap an MCP server so the client's traffic is recorded transparently
+riglint mcp-proxy --project . --server example-server --trace .riglint/trace.jsonl -- node ./tools/example-server.mjs
+
+# Record Claude Code hook events (SessionStart/SessionEnd/PreToolUse/PostToolUse/PostToolUseFailure)
+riglint hook claude-code --project . --trace .riglint/trace.jsonl < hook.json
+
+# Record a Codex exec JSONL stream from stdin or a file
+codex exec --json "task" | riglint adapter codex-exec --project . --trace .riglint/trace.jsonl
+
+# Watch a growing trace file (snapshot once with --once)
+riglint trace-watch .riglint/trace.jsonl . --once --json
+
+# Explicitly probe a configured local MCP server or a skill
+riglint probe mcp example-server . --trace-out .riglint/probe.jsonl --json
+riglint probe skill demo-skill . --json
+```
+
+- **Exit codes**: `0` success; `1` fixed-code failure with stderr `riglint: <CODE>` and no paths, raw tokens, commands, URLs, or tool content. `trace-watch` exits `0` on `--once`, `--max-updates`, or signal cancellation.
+- **Privacy**: traces and probe summaries contain only hashed 12-hex IDs, counts, fixed enums, and clamped durations. All new commands reject `--no-redact`. The trace writer refuses to append to corrupt or half-written traces.
+- **Safety & disclosures**: `mcp-proxy` forwards the child server's stderr byte-for-byte (not recorded in the trace). `probe mcp` launches the configured local MCP server and only skips `tools/call`; the server process itself may access the network. The probe's `configHash` binds `command`/`args`/URL origin+path but not `env`/`cwd`, so post-scan edits to only `env`/`cwd` are not detected. `trace-watch` scans the static baseline once and does not refresh it until restarted. Codex JSONL replay without duration fields yields near-zero durations. `probe skill` reads only in-memory metadata and never executes scripts.
+
+See [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters.md) for hook configuration, proxy wrappers, pipeline examples, error codes, and the full privacy disclosures.
 
 ---
 
@@ -149,7 +189,7 @@ See [`skills/riglint/references/runtime-trace-protocol.md`](skills/riglint/refer
 
 ## Privacy & Secret-Stripping Architecture
 
-- **Strictly read-only**: Never modifies user files, executes scripts, spawns MCP servers, or makes network requests.
+- **Read-only by default**: Static audit, `manifest`, `trace`, `trace-watch`, `hook`, `adapter codex-exec`, and `probe skill` never modify user files, execute scripts, or make network requests. Subprocesses run only for commands you invoke explicitly: `mcp-proxy` runs the command after `--`, and `probe mcp` launches the configured local MCP server (performing only `initialize` + `tools/list`; the server process itself may use the network). riglint itself makes no network requests. `probe skill` never executes skill scripts.
 - **Allowlist-only MCP parsing**: Raw `env`, `headers`, `oauth`, `args`, `url`, `history`, `userID`, and `email` fields never enter `RigInventory`.
 - **Sensitive path denylist**: Never reads `.env*`, private keys, `.npmrc`, `credentials.json`, `~/.ssh`, or `~/.aws`.
 - **Symlink escape & FIFO guards**: Project containment checked via `realpath` + `path.relative`; non-regular files skipped via `stat.isFile()`.

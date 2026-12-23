@@ -1,6 +1,7 @@
 // Node.js public API for riglint (Node >= 20, zero runtime dependencies)
 
 export * from './index.js';
+export * from './adapters/index.js';
 export { readTraceFile } from './trace/file.js';
 export {
   scanRig,

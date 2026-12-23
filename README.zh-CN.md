@@ -70,11 +70,18 @@ riglint skill-check <skill-dir>         # 审计单个 SKILL.md 目录
 riglint preset bloated-monorepo         # 运行内置合成演示预设
 riglint mcp [--output-dir <dir>]        # 启动双帧协议 stdio MCP 服务
 riglint trace <trace.jsonl> [dir]       # 将 Agent 运行轨迹与静态基线对照分析
+riglint manifest [dir] [--out <path>]   # 输出或原子写入确定性基线 manifest
+riglint mcp-proxy --server <name> --trace <file> -- <cmd> [args...]  # 透明转发并记录 stdio MCP 会话
+riglint hook claude-code --trace <file> # Claude Code hook 适配器（stdin 读取 JSON）
+riglint adapter codex-exec --trace <file> [--input <file>]           # Codex exec JSONL 适配器
+riglint trace-watch <trace.jsonl> [dir] # 持续监听并重新分析增长的轨迹文件
+riglint probe mcp <server-name> [dir]   # 显式执行 MCP 初始化与 tools/list 探针
+riglint probe skill <skill-name> [dir]  # 显式读取 Skill 元数据探针（不执行脚本）
 ```
 
 常用参数：`--project-only` / `--no-global`、`--global-only`、`--strict`、`--min-score <0-100>`、`--max-startup-tokens <n>`、`--json`、`--markdown`、`--sarif`、`--html <path>`、`--json-out <path>`、`--sarif-out <path>`、`--plan`、`--deterministic`、`--no-color`。
 
-安全不变量：`--no-redact` 仅允许本地终端查看；只要与 `--html`、`--markdown`、`--sarif`、`--json`、`--json-out`、`--sarif-out` 或 `mcp` 组合，CLI 会立即以退出码 `1` 硬拒绝。
+安全不变量：`--no-redact` 仅允许本地终端查看；只要与 `--html`、`--markdown`、`--sarif`、`--json`、`--json-out`、`--sarif-out`、`mcp` 或任一阶段二/三新命令组合，CLI 会立即以退出码 `1` 硬拒绝。
 
 退出码：`0` 通过 · `1` 参数/安全/运行错误 · `2` 严格模式失败（存在 `error` 或总分低于 `--min-score`）。
 
@@ -99,9 +106,42 @@ riglint trace run.jsonl /path/to/project --project-only --lang zh-CN
 
 ---
 
+## 真实适配器、实时 Watch 与主动探针（阶段二/三）
+
+阶段二/三为同一套轨迹协议新增显式采集器与消费器，不改变 18 条静态规则和 6 条动态规则：
+
+```bash
+# 输出确定性基线 manifest（使用 --out 时原子写入）
+riglint manifest . --out .riglint/manifest.json
+
+# 包装 MCP 服务，透明记录客户端流量
+riglint mcp-proxy --project . --server example-server --trace .riglint/trace.jsonl -- node ./tools/example-server.mjs
+
+# 记录 Claude Code hook 事件（SessionStart/SessionEnd/PreToolUse/PostToolUse/PostToolUseFailure）
+riglint hook claude-code --project . --trace .riglint/trace.jsonl < hook.json
+
+# 从 stdin 或文件读取 Codex exec JSONL 流
+codex exec --json "task" | riglint adapter codex-exec --project . --trace .riglint/trace.jsonl
+
+# 监听持续增长的轨迹文件（--once 仅输出一次快照）
+riglint trace-watch .riglint/trace.jsonl . --once --json
+
+# 显式探测已配置的本地 MCP 服务或 Skill
+riglint probe mcp example-server . --trace-out .riglint/probe.jsonl --json
+riglint probe skill demo-skill . --json
+```
+
+- **退出码**：成功为 `0`；固定错误码失败为 `1`，stderr 仅输出 `riglint: <CODE>`，不包含路径、原始参数、命令、URL 或工具内容。`trace-watch` 在 `--once`、达到 `--max-updates` 或被信号中断时退出 `0`。
+- **隐私**：轨迹与探针摘要只包含哈希后的 12 位十六进制 ID、计数、固定枚举与限幅耗时。所有新命令均拒绝 `--no-redact`。轨迹写入器拒绝对损坏或半行轨迹追加。
+- **安全披露**：`mcp-proxy` 将子进程 stderr 原样转发（不写入轨迹）。`probe mcp` 会启动配置的本地 MCP 命令并仅跳过 `tools/call`，服务端进程自身可能访问网络。探针的 `configHash` 只绑定 `command`/`args`/URL 的 origin+path，不覆盖 `env`/`cwd`，因此扫描后仅修改这两项不会被发现。`trace-watch` 的静态基线只在启动时扫描一次，运行期间不刷新，需重启刷新。无 duration 字段的 Codex JSONL 回放耗时近似为 0。`probe skill` 只读取内存中的元数据，绝不执行脚本。
+
+Claude Code hooks 配置、代理包装、管道示例、错误码与完整隐私披露见 [`skills/riglint/references/adapters.md`](skills/riglint/references/adapters.md)。
+
+---
+
 ## 隐私与安全架构
 
-- **严格只读**：绝不修改用户文件、不执行脚本、不启动外部 MCP 子进程、不发起任何网络请求。
+- **默认只读**：静态审计、`manifest`、`trace`、`trace-watch`、`hook`、`adapter codex-exec` 与 `probe skill` 绝不修改用户文件、执行脚本或发起网络请求。只有在显式调用相应命令时才会启动子进程：`mcp-proxy` 运行 `--` 后的命令，`probe mcp` 启动配置的本地 MCP 服务（仅执行 `initialize` + `tools/list`；服务端进程自身可能使用网络）。riglint 自身不发起任何网络请求。`probe skill` 绝不执行 Skill 脚本。
 - **白名单 MCP 解析**：原始 `env`、`headers`、`oauth`、`args`、`url`、`history`、`userID`、`email` 绝不进入内存数据结构或报告。
 - **敏感路径黑名单**：跳过 `.env*`、私钥、`.npmrc`、`credentials.json`、`~/.ssh`、`~/.aws` 等敏感文件。
 - **默认脱敏**：所有 HTML / Markdown / SARIF / JSON / MCP / Pi 输出默认脱敏家目录路径、URL 用户信息、Webhook、JWT、PEM 与各类 API Key 前缀。

@@ -1,0 +1,177 @@
+# Real Adapters, Live Watch & Active Probes (Phases 2–3)
+
+Reference for the runtime adapters added in phases 2–3. All examples use synthetic project, server, skill, and trace names under a placeholder home directory (`~/demo-project`). None of these commands print prompts, tool arguments/results, commands, environment variables, URLs, transcript paths, or raw external IDs.
+
+The static audit and `riglint trace` remain strictly read-only. The adapter and probe commands described here spawn local commands **only when you explicitly run them** (see the individual disclosures).
+
+---
+
+## 1. `riglint manifest`
+
+```bash
+riglint manifest ~/demo-project --out ~/demo-project/.riglint/manifest.json
+```
+
+Prints the deterministic baseline manifest (pretty JSON + trailing newline) to stdout and, with `--out`, atomically writes the same bytes to a file. `--json` is accepted and is a no-op. `--project <dir>` is an alternative to the positional project directory.
+
+`--out` safety: parent directories are created with mode `0700` (existing directory permissions are never changed); the final parent must be a real directory (symlinks and non-directories are rejected); the target must not be a symlink, directory, or non-regular file; a unique `0600` temp file is written, `fsync`ed, and renamed into place. Errors are fixed codes (`ADAPTER_INVALID_ARGUMENT`, `ADAPTER_IO_ERROR`, `ADAPTER_SCAN_FAILED`) with exit code `1`; stdout stays empty on failure.
+
+---
+
+## 2. `riglint mcp-proxy`
+
+```bash
+riglint mcp-proxy \
+  --project ~/demo-project \
+  --server example-server \
+  --trace ~/demo-project/.riglint/trace.jsonl \
+  -- node ./tools/example-server.mjs
+```
+
+Proxies a stdio MCP session byte-for-byte and appends redacted runtime trace events. Configuration is used only to resolve the named server's identity (`--server`, optional `--agent`/`--scope`); the proxied command and arguments come exclusively from the `--` passthrough and are spawned without a shell. `--startup-timeout-ms` defaults to `30000` (range `100..600000`).
+
+**Wrap a server in an MCP client config** (example for a client that accepts `mcpServers`):
+
+```json
+{
+  "mcpServers": {
+    "example-server": {
+      "command": "npx",
+      "args": [
+        "-y", "@your-scope/riglint", "mcp-proxy",
+        "--project", "~/demo-project",
+        "--server", "example-server",
+        "--trace", "~/demo-project/.riglint/trace.jsonl",
+        "--", "node", "./tools/example-server.mjs"
+      ]
+    }
+  }
+}
+```
+
+Expand `~` to your own project directory before use. Stdout is reserved for MCP traffic; proxy diagnostics go only to stderr as `riglint: <CODE>`.
+
+**Disclosure — transparent stderr:** the child server's stderr is forwarded unchanged to the proxy's stderr. It is not parsed, recorded in the trace, or redacted. Whatever the server itself prints there reaches the terminal/log.
+
+**Lifecycle:** the proxy records `session_start`, observes the JSON-RPC `initialize` and `tools/call` traffic, records `mcp_started`/`mcp_called`, and closes with `session_end` (`ok`, `error`, or `aborted`). A spawn failure still writes the failure events and then exits `1` with `MCP_PROXY_SPAWN_FAILED` and empty stdout. If the initialize request is pending when the child exits early, the proxy records `protocol_error` and exits `1`. `SIGINT`/`SIGTERM` terminate the child process group and close the session as `aborted`. Parameters, tool names, results, errors, commands, and environment are never written to the trace.
+
+---
+
+## 3. `riglint hook claude-code`
+
+```bash
+riglint hook claude-code --project ~/demo-project --trace ~/demo-project/.riglint/trace.jsonl
+```
+
+Reads a single hook JSON payload from stdin (bounded at 1 MiB) and appends trace events for supported Claude Code hook events. stdout is always empty; errors are `riglint: <CODE>` on stderr with exit `1`. Unsupported events exit `0` and create no trace file or state.
+
+Synthetic `.claude/settings.json` hooks example:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "riglint hook claude-code --project . --trace .riglint/trace.jsonl" } ] }
+    ],
+    "SessionEnd": [
+      { "hooks": [ { "type": "command", "command": "riglint hook claude-code --project . --trace .riglint/trace.jsonl" } ] }
+    ],
+    "PreToolUse": [
+      { "matcher": "*", "hooks": [ { "type": "command", "command": "riglint hook claude-code --project . --trace .riglint/trace.jsonl" } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "*", "hooks": [ { "type": "command", "command": "riglint hook claude-code --project . --trace .riglint/trace.jsonl" } ] }
+    ],
+    "PostToolUseFailure": [
+      { "matcher": "*", "hooks": [ { "type": "command", "command": "riglint hook claude-code --project . --trace .riglint/trace.jsonl" } ] }
+    ]
+  }
+}
+```
+
+Example synthetic payloads:
+
+```json
+{"session_id":"demo-session-001","hook_event_name":"SessionStart"}
+{"session_id":"demo-session-001","hook_event_name":"PreToolUse","tool_name":"Skill","tool_input":{"skill":"demo-skill"},"prompt_id":"demo-prompt-1"}
+{"session_id":"demo-session-001","hook_event_name":"PreToolUse","tool_name":"mcp__example_server__lookup","tool_use_id":"demo-tool-use-1","mcp_server":"example-server","prompt_id":"demo-prompt-1"}
+{"session_id":"demo-session-001","hook_event_name":"PostToolUse","tool_use_id":"demo-tool-use-1","duration_ms":42}
+{"session_id":"demo-session-001","hook_event_name":"SessionEnd","reason":"prompt_input_exit"}
+```
+
+- Session and turn IDs are hashed (`claude-session:<raw>` / `claude-turn:<raw>`); raw IDs are never stored. MCP pre/post timing uses a short-lived `0600` state file under the OS temp directory keyed by a hash of session + tool-use ID. State files older than 24 hours are cleaned best-effort.
+- Only allowlisted fields are read (`session_id`, `hook_event_name`, `tool_name`, `tool_use_id`, `duration_ms`, `prompt_id`, `reason`, `status`, `is_interrupt`, `mcp_server`, and `tool_input.skill` for `Skill`). Everything else — prompts, other tool inputs, tool responses, transcripts, cwd, errors — is discarded.
+- `SessionEnd` maps `error`/`fail` reasons or statuses to `error`, `abort`/`interrupt`/`cancel` to `aborted`, otherwise `ok`.
+- If the trace session is already closed, late events are ignored without error. Invalid UTF-8/JSON or oversized input gives fixed codes (`HOOK_INVALID_INPUT`, `HOOK_INPUT_TOO_LARGE`) and never echoes content.
+
+---
+
+## 4. `riglint adapter codex-exec`
+
+```bash
+codex exec --json "Summarize the repository status" | riglint adapter codex-exec \
+  --project ~/demo-project \
+  --trace ~/demo-project/.riglint/trace.jsonl
+
+# Or from a saved JSONL file:
+riglint adapter codex-exec --project ~/demo-project --trace ~/demo-project/.riglint/trace.jsonl --input events.jsonl
+```
+
+Reads Codex exec JSONL from stdin (when `--input` is omitted or `-`) or from a regular file, bounded at 10 MiB. stdout is always empty; errors use fixed codes (`CODEX_INPUT_TOO_LARGE`, `CODEX_INVALID_INPUT`, `ADAPTER_IO_ERROR`). A leading BOM is stripped and CRLF is normalized; blank lines are ignored; non-empty invalid JSON lines are counted as `invalidLines` without failing.
+
+The adapter records `session_start` from `thread.started.thread_id` (hashed `codex-thread:<id>`) and `mcp_called` from `mcp_tool_call` items. If MCP items appear without a valid thread ID, it derives `codex-stream:<sha256-of-input>` so the stream is still representable. It never outputs item arguments, results, error text, agent messages, or reasoning.
+
+**Replay timing caveat:** when replaying a saved JSONL file whose items have no `duration_ms`/`durationMs`/`duration` field, the adapter uses wall-clock time between reading the lines, so durations are approximately `0`. RL-RUN-04 latency findings from such a replay do not reflect the original execution time. Use a live pipe (or records with explicit durations) for meaningful latency measurement.
+
+---
+
+## 5. `riglint trace-watch`
+
+```bash
+riglint trace-watch ~/demo-project/.riglint/trace.jsonl ~/demo-project --once
+riglint trace-watch ~/demo-project/.riglint/trace.jsonl ~/demo-project --interval-ms 500 --max-updates 10 --json
+```
+
+Re-analyzes a trace file as it grows and emits a redacted report on each change (terminal report by default, one-line JSON with `--json`). `--once` emits a single snapshot and exits `0`; `--max-updates <n>` exits `0` after `n` updates; `SIGINT`/`SIGTERM` cancel the wait and exit `0`. `--interval-ms` defaults to `500` (range `20..60000`). `--project-only` and `--global-only` are mutually exclusive. `--lang auto` follows the same precedence as the other commands (`RIGLINT_LANG`, project content detection, `LC_ALL`/`LANG`, then `en`).
+
+**Static baseline is not refreshed:** the project/global static baseline is scanned once at startup. Editing `CLAUDE.md`, skills, or MCP configs while the watcher runs is not picked up — restart the watcher to refresh the baseline. Trace-file content is re-read on each update.
+
+In continuous mode only bytes before the last complete newline are analyzed, so a half-written trailing line does not trigger an update. Truncation or atomic replacement of the file is detected by comparing the complete-prefix bytes. File errors are fixed codes (`WATCH_INVALID_ARGUMENT`, `WATCH_FILE_ERROR`, `TRACE_UNREADABLE`, `TRACE_NOT_REGULAR_FILE`, `TRACE_TOO_LARGE`, `TRACE_LINE_LIMIT`).
+
+---
+
+## 6. `riglint probe mcp`
+
+```bash
+riglint probe mcp example-server ~/demo-project --timeout-ms 10000 --trace-out ~/demo-project/.riglint/probe.jsonl --json
+```
+
+Resolves a configured stdio MCP server from the scanned inventory, re-reads its launch specification safely from the config file, spawns it locally, performs `initialize` + `tools/list` (including pagination), and reports coarse metrics (`ok`, `serverRef`, `displayPath`, `transport`, `startupMs`, `toolsListMs`, `toolCount`, `schemaTokenEstimate`, optional `failureCode`). It exits `0` when `ok: true` and `1` on runtime failure or configuration error.
+
+**Disclosure — executes a local command:** `probe mcp` runs the configured server command on your machine. It only performs the MCP handshake and `tools/list`; it never calls `tools/call`, so no tools are executed through the protocol. The server process itself is ordinary local code and may access the network or local resources during startup and listing. stderr from the server is drained and discarded. Only run probes on servers you trust to launch.
+
+The probe never prints the command, arguments, environment, working directory, URL, tool names, tool descriptions, raw config paths, or raw child errors. `--trace-out` writes `session_start`, `mcp_started`, and `session_end` (never `mcp_called`); if trace writing fails, the child is cleaned up first and a fixed `TRACE_WRITER_*` code is reported.
+
+**Disclosure — `configHash` boundary:** the static scanner's `configHash` binds only `command`, `args`, and the URL origin+path. It does not cover `env` or `cwd`. The probe re-reads `env`/`cwd` and uses them for the launch, so changes to only `env` or `cwd` after the scan are not detected by the `configHash` check (a narrow TOCTOU window). Keep config files writable only by trusted users.
+
+---
+
+## 7. `riglint probe skill`
+
+```bash
+riglint probe skill demo-skill ~/demo-project --json --trace-out ~/demo-project/.riglint/skill-probe.jsonl
+```
+
+Selects a skill from the scanned inventory and reports its metadata token counts, bundle file count, and frontmatter/reference flags. It reads only the already-discovered in-memory record: no script is executed, no subprocess or network access occurs, and body/description/script contents are never printed. `--agent` and `--scope` narrow ambiguous names; multiple matches use deterministic ordering (project scope first, then agent, then ID). Missing skills return `SKILL_NOT_FOUND` with exit `1`.
+
+`--trace-out` writes `session_start`, `skill_activated` (mode `explicit`), and `session_end('ok')`; a trace-write failure returns the fixed `TRACE_WRITER_*` code and may leave an already-committed valid prefix.
+
+---
+
+## 8. Errors, exit codes & trace-file safety
+
+- Success: exit `0`. New-command failures: exit `1` and exactly `riglint: <CODE>` on stderr (no paths, raw tokens, commands, URLs, or JSON snippets).
+- All new commands reject `--no-redact` and unrelated flags with fixed codes (`ADAPTER_INVALID_ARGUMENT`, `MCP_PROXY_INVALID_ARGS`, `WATCH_INVALID_ARGUMENT`).
+- Supported codes include `ADAPTER_INVALID_ARGUMENT`, `ADAPTER_SCAN_FAILED`, `ADAPTER_IO_ERROR`, `MCP_PROXY_INVALID_ARGS`, `MCP_PROXY_SPAWN_FAILED`, `MCP_SERVER_NOT_FOUND`, `MCP_SERVER_AMBIGUOUS`, `MCP_PROBE_UNSUPPORTED_TRANSPORT`, `MCP_PROBE_CONFIG_UNREADABLE`, `MCP_PROBE_NO_COMMAND`, `SKILL_NOT_FOUND`, `WATCH_INVALID_ARGUMENT`, `WATCH_FILE_ERROR`, `TRACE_UNREADABLE`, `TRACE_NOT_REGULAR_FILE`, `TRACE_TOO_LARGE`, `TRACE_LINE_LIMIT`, `HOOK_INVALID_INPUT`, `HOOK_INPUT_TOO_LARGE`, `CODEX_INVALID_INPUT`, `CODEX_INPUT_TOO_LARGE`, and `TRACE_WRITER_*`.
+- **Trace writer refuses unsafe appends:** an existing trace that is corrupt, contains a half-written trailing line, duplicate sequences/event IDs, or events after session end is rejected with a fixed `TRACE_WRITER_CORRUPT_TRACE` (or related) error and left byte-for-byte unchanged. Delete or rotate a damaged trace rather than appending to it. Locks use a sibling directory with stale-lock recovery; new trace files and parent directories use owner-only permissions.
+- Trace files are bounded (10 MiB / 100,000 physical lines, 50,000 accepted events globally, 10,000 per session, 4 KiB per line). See [runtime-trace-protocol.md](runtime-trace-protocol.md) for the full protocol and adapter mapping table.

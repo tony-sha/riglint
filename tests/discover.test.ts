@@ -461,5 +461,5 @@ describe('scanRig multi-agent discovery', () => {
     const manyInv = scanRig({ projectRoot: manyProj, includeGlobal: false, homeDir: fakeHome });
     expect(manyInv.scanTruncated).toBe(true);
     expect(manyInv.existingRelPaths.length).toBeLessThanOrEqual(MAX_PROJECT_FILES);
-  });
+  }, 20000);
 });

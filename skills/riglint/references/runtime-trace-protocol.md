@@ -1,4 +1,4 @@
-# Runtime Trace Protocol (Phase 1)
+# Runtime Trace Protocol (Phases 1–3)
 
 Reference for the explicit agent trace input accepted by `riglint trace`, the `riglint_runtime_trace` MCP tool, and the Pi `riglint-trace` command / `riglint_runtime_trace` tool. Everything in this document is a **synthetic protocol** — traces contain no prompts, file paths, tool arguments, commands, or raw error text.
 
@@ -7,6 +7,8 @@ Reference for the explicit agent trace input accepted by `riglint trace`, the `r
 - Pi command: `riglint-trace <trace.jsonl> [project-dir]`; Pi tool: `riglint_runtime_trace({ tracePath, targetDir? })`
 
 The static 18 rules and their score are unchanged. Traces add six dynamic rules (`RL-RUN-01`..`RL-RUN-06`); see [rules-catalog.md](rules-catalog.md) for their semantics and thresholds.
+
+Phases 2–3 add producers for this same format: `riglint hook claude-code`, `riglint adapter codex-exec`, `riglint mcp-proxy`, `riglint probe mcp`, and `riglint probe skill`, plus `riglint manifest` and `riglint trace-watch` consumers. See [adapters.md](adapters.md) for usage and §8 below for how each producer fills IDs, references, failure codes, and storage budgets.
 
 ---
 
@@ -184,3 +186,68 @@ Run it against a project whose baseline contains the matching `0123456789ab` ins
 riglint trace synthetic.jsonl --project-only --lang en
 riglint trace synthetic.jsonl --sarif-out synthetic.sarif --strict
 ```
+
+---
+
+## 8. Real adapter mapping (Phases 2–3)
+
+Every producer writes the same allowlisted wire format above through `TraceWriter`. They supply `schemaVersion`, `kind`, `sessionId`, `sequence`, `eventId`, and the per-kind fields only; no producer writes prompts, tool inputs/results, commands, URLs, environment variables, cwd, transcript paths, script contents, or raw external IDs. `TraceWriter` emits `eventId = shortHash("event:" + sessionId + ":" + sequence)` and `sequence` starting at `0` per session; `turnId` appears only where noted.
+
+| Producer | `sessionId` | `turnId` | `agent` | Entity IDs written |
+| :--- | :--- | :--- | :--- | :--- |
+| `hook claude-code` | `hashExternalId("claude-session", raw session_id)` = `shortHash("claude-session:" + raw)` | `hashExternalId("claude-turn", raw prompt_id)` when `prompt_id` is a non-empty string | `claude` | `skillId = resolveSkillByName(...).id` (or `shortHash("skill:" + name)` when unknown); `mcpServerId = resolveMcpServerByName(...).id` (or `shortHash("mcp:" + name)`); MCP state key `shortHash("hook-state:" + sessionId + ":" + tool_use_id)` |
+| `adapter codex-exec` | `hashExternalId("codex-thread", thread_id)` = `shortHash("codex-thread:" + thread_id)`; without a valid `thread.started`, `shortHash("codex-stream:" + sha256Hex(inputText))` | none | `codex` | `mcpServerId = resolveMcpServerByName(...).id` (or `shortHash("mcp:" + serverName)`) |
+| `mcp-proxy` | `shortHash("mcp-proxy:" + randomBytes(16).toString("hex"))` (fresh 12-hex session per proxy run) | none | resolved `server.agent` | `mcpServerId = server.id` (`record.id`) for every `mcp_started` / `mcp_called` |
+| `probe mcp` | `shortHash("probe-mcp:" + randomBytes(16).toString("hex"))` | none | resolved `server.agent` | `mcpServerId = server.id`; never writes `mcp_called` |
+| `probe skill` | `shortHash("probe-skill:" + randomBytes(16).toString("hex"))` | none | resolved `record.agent` | `skillId = record.id`; `activationMode:"explicit"` |
+
+### 8.1 Report reference formulas
+
+The analyzer derives display references only from accepted events and the static baseline (never from raw external IDs):
+
+- `sessionRef = shortHash("session:" + sessionId)`; `turnRef = shortHash("turn:" + sessionId + ":" + turnId)`.
+- `serverRef = shortHash("mcp:" + mcpServerId)` — so for `mcp-proxy` and `probe mcp`, `serverRef = shortHash("mcp:" + server.id)`; unknown servers use their 12-hex `mcpServerId` the same way.
+- Known skill `skillRef = buildSkillGroupIndex(fullInventory.skills).resolve(record.id).skillRef`, i.e. `shortHash("skillgroup:" + groupName)` (when the skill has a group name, otherwise `shortHash("skillgroup:id:" + record.id)`). Unknown skill IDs use `shortHash("skill:" + skillId)`. `probe skill` reports this exact known-skill `skillRef`.
+- Instruction IDs, MCP IDs, and skill IDs written by any adapter must match the baseline ID formulas in §5 or the report raises `RL-RUN-01` unknown-reference findings.
+
+### 8.2 Failure-code mapping by producer
+
+| Producer | Event | `failureCode` |
+| :--- | :--- | :--- |
+| `hook claude-code` | `mcp_called` from `PostToolUseFailure` | `is_interrupt === true` → `unknown`; otherwise `tool_error`. `PostToolUse` is `ok:true`. Duration uses `duration_ms` when valid, else hook-state elapsed time, else `0`. |
+| `adapter codex-exec` | `mcp_called` | `completed` → `ok:true`; `failed`/`error`, or empty status with non-null `error` → `tool_error`; `interrupted` and any other non-empty status (including `in_progress`) → `unknown`; started items still pending at EOF → `protocol_error`. |
+| `mcp-proxy` | `mcp_started` | spawn failure → `spawn_error`; initialize JSON-RPC error / invalid result / decoder failure / early child exit while initialize pending → `protocol_error`; initialize deadline exceeded → `timeout`. |
+| `mcp-proxy` | `mcp_called` | JSON-RPC error response → `tool_error`; response with non-object/absent result or pending call ended by child exit/abort/startup timeout → `protocol_error`; `notifications/cancelled` match → `unknown`. |
+| `probe mcp` | `mcp_started` | spawn failure → `spawn_error`; initialize error/invalid result/framing/protocol failure → `protocol_error`; total deadline → `timeout`. |
+| `probe skill` | — | Always `session_end` status `ok`; no failure events. |
+
+`session_end` status rules per producer:
+
+- `hook claude-code`: `SessionEnd` reason/status matching `/error|fail/i` → `error`, matching `/abort|interrupt|cancel/i` → `aborted`, otherwise `ok` (e.g. `prompt_input_exit`, `clear`, `logout`, `user_interrupt`). Repeated `SessionEnd` is ignored (`session_end` written once).
+- `adapter codex-exec`: any sticky `turn.failed`/`error` or incomplete MCP call at EOF → `error`, otherwise `ok`.
+- `mcp-proxy`: abort/signal → `aborted`; otherwise any protocol failure (decoder failure, initialize failure/timeout/early exit, nonzero child exit, spawn failure, observed protocol-error responses/pending calls) → `error`, otherwise `ok`.
+- `probe mcp`: spawn/initialize/tools-list failure → `error`, success → `ok`.
+
+### 8.3 Locks, permissions, and budgets
+
+- `TraceWriter` appends under a sibling lock directory (`<trace>.lock`) created `0700` with owner metadata and guarded against stale-lock races; default lock wait is `15s` and stale threshold is `10s` (configurable in the Node API). Newly created trace files are `0600`; newly created parent directories are `0700`; existing directory permissions are not modified.
+- Existing traces are validated before every append. Corrupt JSON, orphan events, duplicate sequences/event IDs, a half-written trailing line, or a trace already at the event cap is rejected (`TRACE_WRITER_CORRUPT_TRACE` / `TRACE_WRITER_TOO_LARGE` / related fixed `TRACE_WRITER_*` codes) and left byte-for-byte unchanged. Never append to a damaged trace; rotate it.
+- Shared writer caps: 10 MiB total trace bytes, 100,000 physical lines, 50,000 accepted events globally, 10,000 accepted events per session, 4 KiB per line, 16 fields per line. A live adapter that reaches a cap fails with a fixed writer error rather than truncating existing history.
+- Per-producer input caps: Claude hook payload ≤ 1 MiB (`HOOK_INPUT_TOO_LARGE`); Codex exec input ≤ 10 MiB (`CODEX_INPUT_TOO_LARGE`); hook state files ≤ 4 KiB; MCP probe JSON config ≤ 16 MiB and TOML config ≤ 1 MiB; MCP proxy/probe JSON-RPC frames follow their protocol limits (probe caps cumulative tool JSON at 16 MiB and 10,000 tools).
+
+### 8.4 `timestampMs` semantics
+
+- **Wire format:** `timestampMs` is an optional non-negative safe integer on every event (see §1), validated during parsing but never exported in the report and not required to be monotonic.
+- **Parser:** accepted lines may carry `timestampMs`; the parser validates it and strips it from the returned event object. Adapters and `TraceWriter` do **not** synthesize or write `timestampMs` lines.
+- **Producer timing:** durations (`mcp_started.durationMs`, `mcp_called.durationMs`) are measured directly by each producer with a monotonic/wall-clock delta clamped to `0..600000` (or provided by hook `duration_ms` / Codex item duration fields). `adapter codex-exec` replaying static JSONL without duration fields measures near-zero elapsed time; see the replay caveat in [adapters.md](adapters.md). `trace-watch` output is derived from the trace bytes and contains no wall-clock timestamps.
+
+### 8.5 Never-written sensitive fields
+
+No adapter, probe, manifest, watch report, or exported trace report writes any of the following to the trace or stdout/stderr diagnostics (fixed error codes only):
+
+- prompts, messages, reasoning, agent text, tool names, tool arguments/parameters, tool results, raw JSON-RPC params/results/errors;
+- absolute or relative filesystem paths, transcript paths, cwd, config paths, raw source file contents;
+- commands, argv, child stdout/stderr (except the disclosed transparent `mcp-proxy` stderr passthrough), environment variables, headers, URLs, credentials, or raw external session/turn/tool IDs;
+- skill body content, descriptions, or script contents.
+
+Only hashed 12-hex IDs, coarse metrics, counts, fixed enums, booleans, and validated durations leave these commands. The one deliberate exception is `mcp-proxy`, which forwards the child server's stderr byte-for-byte to its own stderr (not into the trace); see [adapters.md](adapters.md).
