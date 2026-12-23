@@ -227,6 +227,133 @@ describe('CLI execution & exit codes', () => {
     expect(scanReport.findings.some((f) => f.ruleId === 'RL-SKL-01')).toBe(false);
   });
 
+  it('does not let __proto__ frontmatter spoof required name and description fields', async () => {
+    const skillDir = makeTempDir('riglint-proto-skill-');
+    fs.writeFileSync(
+      path.join(skillDir, 'SKILL.md'),
+      [
+        '---',
+        '__proto__:',
+        '  name: proto-skill',
+        '  description: Spoofed fields via prototype.',
+        '---',
+        '',
+        '# Proto Skill',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const res = await execCli(['skill-check', skillDir, '--strict', '--json', '--deterministic']);
+    expect(res.code).toBe(2);
+    const report = JSON.parse(res.stdout) as {
+      summary: { errors: number; skills: number };
+      findings: Array<{ ruleId: string; evidence: string; message: string }>;
+    };
+    expect(report.summary.skills).toBe(1);
+    expect(report.summary.errors).toBe(1);
+    const finding = report.findings.find((f) => f.ruleId === 'RL-SKL-01');
+    expect(finding).toBeDefined();
+    expect(finding!.evidence).toContain('missing required "name" field');
+    expect(finding!.evidence).toContain('missing required "description" field');
+  });
+
+  it('does not flag metadata object arrays and flow mappings in real skill-check and scan runs', async () => {
+    const project = makeTempDir('riglint-seq-meta-');
+    const skillDir = path.join(project, '.claude', 'skills', 'seq-meta-skill');
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, 'SKILL.md'),
+      [
+        '---',
+        'name: seq-meta-skill',
+        'description: Audit metadata object arrays without false frontmatter errors.',
+        'metadata:',
+        '  owners:',
+        '    - name: tony',
+        '      team: platform',
+        '    - name: ada',
+        '      team: research',
+        '      tags:',
+        '        - skill',
+        '        - yaml',
+        '  release:',
+        '    - name: v1',
+        '      notes: |',
+        '        first',
+        '        second',
+        '  flow: { owner: tony, team: platform }',
+        '  emptyFlow: { }',
+        '---',
+        '',
+        '# Sequence Metadata Skill',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const skillRes = await execCli(['skill-check', skillDir, '--strict', '--json', '--deterministic']);
+    expect(skillRes.code).toBe(0);
+    const skillReport = JSON.parse(skillRes.stdout) as {
+      mode: string;
+      summary: { errors: number; skills: number };
+      findings: Array<{ ruleId: string }>;
+    };
+    expect(skillReport.mode).toBe('skill-check');
+    expect(skillReport.summary.skills).toBe(1);
+    expect(skillReport.summary.errors).toBe(0);
+    expect(skillReport.findings.some((f) => f.ruleId === 'RL-SKL-01')).toBe(false);
+
+    const scanRes = await execCli([
+      'scan',
+      project,
+      '--project-only',
+      '--no-global',
+      '--strict',
+      '--json',
+      '--deterministic',
+    ]);
+    expect(scanRes.code).toBe(0);
+    const scanReport = JSON.parse(scanRes.stdout) as {
+      summary: { errors: number; skills: number };
+      findings: Array<{ ruleId: string }>;
+    };
+    expect(scanReport.summary.skills).toBe(1);
+    expect(scanReport.summary.errors).toBe(0);
+    expect(scanReport.findings.some((f) => f.ruleId === 'RL-SKL-01')).toBe(false);
+  });
+
+  it('rejects malformed mapping sequences in real skill-check runs', async () => {
+    const project = makeTempDir('riglint-bad-seq-');
+    const skillDir = path.join(project, '.claude', 'skills', 'broken-seq-skill');
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, 'SKILL.md'),
+      [
+        '---',
+        'name: broken-seq-skill',
+        'description: Broken skill with malformed sequence metadata.',
+        'metadata:',
+        '  owners:',
+        '    - name: tony',
+        '        team: platform',
+        '---',
+        '',
+        '# Broken Sequence Skill',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const res = await execCli(['skill-check', skillDir, '--json', '--deterministic']);
+    expect(res.code).toBe(0);
+    const report = JSON.parse(res.stdout) as {
+      summary: { errors: number };
+      findings: Array<{ ruleId: string; evidence: string; message: string }>;
+    };
+    expect(report.summary.errors).toBe(1);
+    const finding = report.findings.find((f) => f.ruleId === 'RL-SKL-01');
+    expect(finding).toBeDefined();
+    expect(finding!.evidence).toContain('invalid YAML frontmatter');
+  });
+
   it('rejects genuinely malformed nested YAML in real skill-check runs', async () => {
     const skillDir = makeTempDir();
     fs.writeFileSync(

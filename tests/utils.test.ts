@@ -196,12 +196,262 @@ describe('frontmatter.ts', () => {
         escaped: 'say "hi": # not comment',
         tags: ['alpha', 'beta, gamma', 'delta'],
         aliases: ['one', 'two: colon', 'three # hash'],
-        notes: ['Use when: deploying', 'nested: colon value'],
+        notes: ['Use when: deploying', { nested: 'colon value' }],
         empty: '',
       },
       version: 2,
     });
     expect(parsed.body).toBe('# Body');
+  });
+
+  it('parses mapping sequence items with nested maps, arrays, and scalars', () => {
+    const raw = [
+      '---',
+      'name: seq-skill',
+      'description: Sequence test',
+      'metadata:',
+      '  owners:',
+      '    - name: tony',
+      '      team: platform',
+      '      roles:',
+      '        - admin',
+      '        - reviewer',
+      '      profile:',
+      '        location: remote',
+      '        level: 3',
+      '      summary: |',
+      '        first line',
+      '        second line',
+      '    - name: ada',
+      '      team: research',
+      '    - name: grace',
+      '      notes: |',
+      '      team: ops',
+      '  single:',
+      '    - name: solo',
+      '  bare:',
+      '    -',
+      '      name: nested',
+      '      tags: [x, y]',
+      '  mixed:',
+      '    - alpha',
+      '    - "beta: gamma"',
+      '    - 42',
+      '  flowItems:',
+      '    - { name: bob, role: dev }',
+      '---',
+    ].join('\n');
+
+    const parsed = parseFrontmatter(raw);
+    expect(parsed.hasFrontmatter).toBe(true);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.data).toEqual({
+      name: 'seq-skill',
+      description: 'Sequence test',
+      metadata: {
+        owners: [
+          {
+            name: 'tony',
+            team: 'platform',
+            roles: ['admin', 'reviewer'],
+            profile: { location: 'remote', level: 3 },
+            summary: 'first line\nsecond line\n',
+          },
+          { name: 'ada', team: 'research' },
+          { name: 'grace', notes: '', team: 'ops' },
+        ],
+        single: [{ name: 'solo' }],
+        bare: [{ name: 'nested', tags: ['x', 'y'] }],
+        mixed: ['alpha', 'beta: gamma', '42'],
+        flowItems: [{ name: 'bob', role: 'dev' }],
+      },
+    });
+  });
+
+  it('stops empty nested block scalars at sibling keys and rejects invalid or tab indentation', () => {
+    const emptyNested = parseFrontmatter(
+      [
+        '---',
+        'name: block-skill',
+        'description: Block test',
+        'metadata:',
+        '  notes: |',
+        '  owner: tony',
+        'version: 1',
+        '---',
+      ].join('\n'),
+    );
+    expect(emptyNested.hasFrontmatter).toBe(true);
+    expect(emptyNested.valid).toBe(true);
+    expect(emptyNested.data).toEqual({
+      name: 'block-skill',
+      description: 'Block test',
+      metadata: { notes: '', owner: 'tony' },
+      version: 1,
+    });
+
+    const nonEmptyNested = parseFrontmatter(
+      [
+        '---',
+        'metadata:',
+        '  notes: |',
+        '    hello',
+        '    world',
+        '  owner: tony',
+        '---',
+      ].join('\n'),
+    );
+    expect(nonEmptyNested.valid).toBe(true);
+    expect(nonEmptyNested.data).toEqual({
+      metadata: { notes: 'hello\nworld\n', owner: 'tony' },
+    });
+
+    const commentsAndBlankLines = parseFrontmatter(
+      [
+        '---',
+        'metadata:',
+        '  # comment',
+        '',
+        '  owner: tony',
+        '  team: platform',
+        '---',
+      ].join('\n'),
+    );
+    expect(commentsAndBlankLines.valid).toBe(true);
+    expect(commentsAndBlankLines.data).toEqual({
+      metadata: { owner: 'tony', team: 'platform' },
+    });
+
+    const invalidCases: Array<[string, string]> = [
+      [
+        'block scalar content under-indented relative to parent key',
+        '---\nname: demo\nmetadata:\n  notes: |\n bad: value\n---\n',
+      ],
+      [
+        'tab-indented block scalar content at top level',
+        '---\nname: demo\nnotes: |\n\tbody\n---\n',
+      ],
+      [
+        'tab-indented block scalar content inside metadata',
+        '---\nname: demo\nmetadata:\n  notes: |\n  \tbad\n---\n',
+      ],
+      [
+        'tab-indented comment at top level',
+        '---\nname: demo\n\t# tab comment\n---\n',
+      ],
+      [
+        'tab-indented comment inside nested mapping',
+        '---\nname: demo\nmetadata:\n  \t# tab comment\n  owner: tony\n---\n',
+      ],
+    ];
+    for (const [label, raw] of invalidCases) {
+      const parsed = parseFrontmatter(raw);
+      expect(parsed.hasFrontmatter, label).toBe(true);
+      expect(parsed.valid, label).toBe(false);
+    }
+  });
+
+  it('parses simple flow mappings and fails closed on malformed flow syntax', () => {
+    const parsed = parseFrontmatter(
+      [
+        '---',
+        'metadata: { owner: tony, team: platform }',
+        'empty: { }',
+        'quoted: { "owner: name": "tony: lead", note: \'a, b # c\', enabled: true, count: 3 }',
+        'nested: { owner: { name: tony }, tags: [a, b] }',
+        'listOfMaps: { items: [{ name: tony }, { name: ada }] }',
+        'trailing: { a: 1, }',
+        '---',
+      ].join('\n'),
+    );
+    expect(parsed.hasFrontmatter).toBe(true);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.data).toEqual({
+      metadata: { owner: 'tony', team: 'platform' },
+      empty: {},
+      quoted: {
+        'owner: name': 'tony: lead',
+        note: 'a, b # c',
+        enabled: true,
+        count: 3,
+      },
+      nested: { owner: { name: 'tony' }, tags: ['a', 'b'] },
+      listOfMaps: { items: [{ name: 'tony' }, { name: 'ada' }] },
+      trailing: { a: 1 },
+    });
+
+    const malformedCases: Array<[string, string]> = [
+      ['unclosed flow mapping', '---\nmetadata: { owner: tony\n---\n'],
+      ['missing colon in flow mapping', '---\nmetadata: { owner tony }\n---\n'],
+      ['unclosed quote in flow mapping', '---\nmetadata: { owner: "unclosed }\n---\n'],
+      ['trailing tokens after flow mapping', '---\nmetadata: { owner: tony } trailing\n---\n'],
+      ['empty middle entry in flow mapping', '---\nmetadata: { owner: tony, , team: platform }\n---\n'],
+      ['stray closing brace in flow mapping', '---\nmetadata: { owner: tony }}\n---\n'],
+      ['unclosed nested flow mapping', '---\nmetadata: { owner: { name: tony }\n---\n'],
+      ['unquoted colon-space in flow scalar', '---\nmetadata: { owner: tony: lead }\n---\n'],
+      ['extra quoted value in flow mapping', '---\nmetadata: { owner: "tony" "lead" }\n---\n'],
+      ['malformed nested flow sequence mapping', '---\nmetadata: { items: [{ name: tony ] }\n---\n'],
+    ];
+    for (const [label, raw] of malformedCases) {
+      const result = parseFrontmatter(raw);
+      expect(result.hasFrontmatter, label).toBe(true);
+      expect(result.valid, label).toBe(false);
+    }
+  });
+
+  it('treats __proto__ keys as safe own properties without prototype pollution', () => {
+    const parsed = parseFrontmatter(
+      [
+        '---',
+        '__proto__:',
+        '  name: proto-skill',
+        '  description: Spoofed fields via prototype.',
+        'metadata:',
+        '  __proto__:',
+        '    name: nested-proto',
+        '  owner: tony',
+        '  flowProto: { __proto__: { polluted: true }, safe: yes }',
+        '---',
+      ].join('\n'),
+    );
+    expect(parsed.hasFrontmatter).toBe(true);
+    expect(parsed.valid).toBe(true);
+    expect(Object.getPrototypeOf(parsed.data)).toBe(Object.prototype);
+    expect(parsed.data.name).toBeUndefined();
+    expect(parsed.data.description).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(parsed.data, '__proto__')).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(parsed.data, '__proto__')).toMatchObject({
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const protoValue = parsed.data['__proto__'] as Record<string, unknown>;
+    expect(protoValue).toEqual({
+      name: 'proto-skill',
+      description: 'Spoofed fields via prototype.',
+    });
+    expect(Object.getPrototypeOf(protoValue)).toBe(Object.prototype);
+
+    const metadata = parsed.data.metadata as Record<string, unknown>;
+    expect(Object.getPrototypeOf(metadata)).toBe(Object.prototype);
+    expect(metadata.owner).toBe('tony');
+    expect(metadata.name).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(metadata, '__proto__')).toBe(true);
+    expect(metadata['__proto__']).toEqual({ name: 'nested-proto' });
+    const flowProto = metadata.flowProto as Record<string, unknown>;
+    expect(Object.getPrototypeOf(flowProto)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(flowProto, '__proto__')).toBe(true);
+    expect(flowProto['__proto__']).toEqual({ polluted: true });
+    expect(flowProto.safe).toBe('yes');
+    expect(flowProto.polluted).toBeUndefined();
+
+    expect(({} as Record<string, unknown>).name).toBeUndefined();
+    const roundTrip = JSON.parse(JSON.stringify(parsed.data)) as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(roundTrip, '__proto__')).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(roundTrip, '__proto__')?.value).toEqual({
+      name: 'proto-skill',
+      description: 'Spoofed fields via prototype.',
+    });
   });
 
   it('preserves adjacent top-level fields and empty metadata semantics', () => {
@@ -255,6 +505,30 @@ describe('frontmatter.ts', () => {
       [
         'tab indentation inside nested mapping',
         '---\nname: demo\nmetadata:\n\towner: tony\n---\n',
+      ],
+      [
+        'malformed mapping sequence continuation',
+        '---\nname: demo\nmetadata:\n  owners:\n    - name: tony\n        team: platform\n---\n',
+      ],
+      [
+        'missing colon in mapping sequence continuation',
+        '---\nname: demo\nmetadata:\n  owners:\n    - name: tony\n      not yaml\n---\n',
+      ],
+      [
+        'unclosed quote in mapping sequence item',
+        '---\nname: demo\nmetadata:\n  owners:\n    - name: "unclosed\n      team: platform\n---\n',
+      ],
+      [
+        'over-indented scalar sequence continuation',
+        '---\nname: demo\nmetadata:\n  owners:\n    - alpha\n      - beta\n---\n',
+      ],
+      [
+        'extra content after quoted scalar',
+        '---\nname: "a" "b"\n---\n',
+      ],
+      [
+        'malformed quoted mapping key',
+        '---\n"a" "b": c\n---\n',
       ],
     ];
 
