@@ -1896,9 +1896,11 @@ describe('runtime rule i18n', () => {
     for (const ruleId of ruleIds) {
       const en = getRuntimeRuleI18n(ruleId, 'en');
       expect(en.title).toBe(RULE_METADATA_RUNTIME[ruleId].title);
+      expect(en.shortDescription).toBe(RULE_METADATA_RUNTIME[ruleId].shortDescription);
       expect(en.suggestion).toBe(RULE_METADATA_RUNTIME[ruleId].remediationSummary);
       expect(en.message).toMatch(/\{[A-Za-z0-9_]+\}/);
       expect(en.title.length).toBeGreaterThan(0);
+      expect(en.shortDescription.length).toBeGreaterThan(0);
       expect(en.suggestion.length).toBeGreaterThan(0);
     }
   });
@@ -1908,9 +1910,11 @@ describe('runtime rule i18n', () => {
       const en = getRuntimeRuleI18n(ruleId, 'en');
       const zh = getRuntimeRuleI18n(ruleId, 'zh-CN');
       expect(zh.title.length).toBeGreaterThan(0);
+      expect(zh.shortDescription.length).toBeGreaterThan(0);
       expect(zh.message.length).toBeGreaterThan(0);
       expect(zh.suggestion.length).toBeGreaterThan(0);
       expect(zh.title).not.toBe(en.title);
+      expect(zh.shortDescription).not.toBe(en.shortDescription);
       expect(zh.message).not.toBe(en.message);
       expect(zh.suggestion).not.toBe(en.suggestion);
       expect(zh.message).toMatch(/\{[A-Za-z0-9_]+\}/);

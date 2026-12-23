@@ -7,8 +7,9 @@ import { TraceInputError, type RigLintTraceReport } from '../src/types/runtime.j
 import type { Severity } from '../src/types/findings.js';
 import { makeBaseline, makeRuntimeFinding, makeTraceReport } from './trace-fixtures.js';
 
-// Track A/B trace modules are stubs in this worktree; inject fakes so the CLI
-// entry layer can be exercised without the real parser/analyzer/redactor.
+// These tests cover the CLI entry layer in isolation (argument parsing, gates,
+// exit codes, and output wiring). Fakes replace the trace pipeline here; the
+// real parser/analyzer/redactor chain is covered end to end in trace-e2e.test.ts.
 const mocks = vi.hoisted(() => ({
   readTraceFile: vi.fn(),
   filterInventory: vi.fn((inventory: unknown) => inventory),

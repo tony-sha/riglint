@@ -131,6 +131,7 @@ export interface TraceUiLabels {
 
   // Findings
   colSeverity: string;
+  colLocation: string;
   colRule: string;
   colTitle: string;
   colMessage: string;
@@ -275,6 +276,7 @@ const EN: TraceUiLabels = {
   droppedTotal: 'Total dropped',
 
   colSeverity: 'Severity',
+  colLocation: 'Locations',
   colRule: 'Rule',
   colTitle: 'Title',
   colMessage: 'Message',
@@ -451,6 +453,7 @@ const ZH_CN: TraceUiLabels = {
   droppedTotal: '丢弃总数',
 
   colSeverity: '严重度',
+  colLocation: '位置',
   colRule: '规则',
   colTitle: '标题',
   colMessage: '消息',

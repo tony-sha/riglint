@@ -340,7 +340,7 @@ export function formatTraceMarkdownReport(
       const locs = f.locations
         .map((loc) => `${escMdText(loc.path)}${loc.line !== undefined ? `:${loc.line}` : ''}`)
         .join(', ');
-      if (locs) out.push(`- **${L.colSession}:** ${code(locs)}`);
+      if (locs) out.push(`- **${L.colLocation}:** ${code(locs)}`);
       out.push('');
     });
   }

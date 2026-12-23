@@ -4,9 +4,15 @@ import { formatTraceSarifReport } from '../src/format/trace-sarif.js';
 import { formatTraceTerminalReport } from '../src/format/trace-terminal.js';
 import { renderTraceHtmlReport } from '../src/render/trace-html.js';
 import { REPORT_SCRIPT_CSP_HASH } from '../src/render/html-report.js';
+import { getRuntimeRuleI18n } from '../src/i18n/runtime-rules.js';
 import { RULE_METADATA } from '../src/types/findings.js';
 import { RULE_METADATA_RUNTIME } from '../src/types/runtime.js';
-import { makeLargeTraceReport, makeTraceReport } from './trace-fixtures.js';
+import {
+  makeBaseline,
+  makeLargeTraceReport,
+  makeRuntimeFinding,
+  makeTraceReport,
+} from './trace-fixtures.js';
 
 function cmpCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -122,6 +128,24 @@ describe('trace markdown formatter', () => {
       formatTraceMarkdownReport(report, { deterministic: true }),
     );
   });
+
+  it('labels finding locations with localized Locations / 位置 text', () => {
+    const report = makeTraceReport({
+      runtime: {
+        findings: [
+          makeRuntimeFinding({
+            locations: [{ path: 'CLAUDE.md', line: 3 }],
+          }),
+        ],
+      },
+    });
+    const en = formatTraceMarkdownReport(report, { lang: 'en' });
+    const zh = formatTraceMarkdownReport(report, { lang: 'zh-CN' });
+    expect(en).toContain('- **Locations:** `CLAUDE.md:3`');
+    expect(en).not.toContain('- **Session:** `CLAUDE.md:3`');
+    expect(zh).toContain('- **位置:** `CLAUDE.md:3`');
+    expect(zh).not.toContain('- **会话:** `CLAUDE.md:3`');
+  });
 });
 
 describe('trace SARIF formatter', () => {
@@ -188,6 +212,72 @@ describe('trace SARIF formatter', () => {
     expect(text.endsWith('\n')).toBe(true);
     expect(() => JSON.parse(text)).not.toThrow();
   });
+
+  it('localizes all six runtime rules for zh-CN', () => {
+    const report = makeTraceReport({
+      baseline: { ...makeBaseline(), locale: 'zh-CN' },
+    });
+    const parsed = JSON.parse(formatTraceSarifReport(report)) as {
+      runs: Array<{
+        tool: {
+          driver: {
+            rules: Array<{
+              id: string;
+              shortDescription: { text: string };
+              fullDescription: { text: string };
+              help: { text: string };
+            }>;
+          };
+        };
+      }>;
+    };
+    const parsedRules = parsed.runs[0].tool.driver.rules;
+    const runtimeIds: Array<keyof typeof RULE_METADATA_RUNTIME> = [
+      'RL-RUN-01',
+      'RL-RUN-02',
+      'RL-RUN-03',
+      'RL-RUN-04',
+      'RL-RUN-05',
+      'RL-RUN-06',
+    ];
+    for (const ruleId of runtimeIds) {
+      const rule = parsedRules.find((candidate) => candidate.id === ruleId);
+      expect(rule, ruleId).toBeDefined();
+      const zh = getRuntimeRuleI18n(ruleId, 'zh-CN');
+      const enMeta = RULE_METADATA_RUNTIME[ruleId];
+      expect(rule!.shortDescription.text).toBe(zh.title);
+      expect(rule!.fullDescription.text).toBe(zh.shortDescription);
+      expect(rule!.help.text).toBe(zh.suggestion);
+      expect(rule!.shortDescription.text).not.toBe(enMeta.title);
+      expect(rule!.fullDescription.text).not.toBe(enMeta.shortDescription);
+      expect(rule!.help.text).not.toBe(enMeta.remediationSummary);
+    }
+  });
+
+  it('keeps English runtime rule metadata canonical', () => {
+    const parsed = JSON.parse(formatTraceSarifReport(makeTraceReport())) as {
+      runs: Array<{
+        tool: {
+          driver: {
+            rules: Array<{
+              id: string;
+              shortDescription: { text: string };
+              fullDescription: { text: string };
+              help: { text: string };
+            }>;
+          };
+        };
+      }>;
+    };
+    const parsedRules = parsed.runs[0].tool.driver.rules;
+    for (const [ruleId, meta] of Object.entries(RULE_METADATA_RUNTIME)) {
+      const rule = parsedRules.find((candidate) => candidate.id === ruleId);
+      expect(rule, ruleId).toBeDefined();
+      expect(rule!.shortDescription.text).toBe(meta.title);
+      expect(rule!.fullDescription.text).toBe(meta.shortDescription);
+      expect(rule!.help.text).toBe(meta.remediationSummary);
+    }
+  });
 });
 
 describe('trace HTML renderer', () => {
@@ -235,5 +325,86 @@ describe('trace HTML renderer', () => {
   it('renders zh-CN panel labels', () => {
     const html = renderTraceHtmlReport(makeTraceReport(), { lang: 'zh-CN' });
     expect(html).toContain('运行时');
+  });
+
+  it('redacts both baseline and runtime when given an unredacted report directly', () => {
+    const rawBaseline = makeBaseline();
+    rawBaseline.redacted = false;
+    rawBaseline.findings = [
+      {
+        id: '0123456789ab',
+        ruleId: 'RL-TAX-01',
+        pillar: 'context-budget',
+        severity: 'warn',
+        title: 'Raw title /opt/customhome/title',
+        message: 'Raw message /srv/alice/message',
+        locations: [
+          { path: '/opt/customhome/project/CLAUDE.md', line: 1 },
+          { path: '/srv/alice/baseline/AGENTS.md', line: 2 },
+        ],
+        evidence: 'Raw evidence /opt/customhome/evidence',
+        suggestion: 'Raw suggestion /srv/alice/suggestion',
+        estimatedStartupTokensSaved: 10,
+        estimatedOnDemandTokensSaved: 0,
+      },
+    ];
+    const rawReport = makeTraceReport({
+      redacted: false,
+      baseline: rawBaseline,
+      runtime: {
+        findings: [
+          makeRuntimeFinding({
+            id: 'dddddddddddd',
+            ruleId: 'RL-RUN-03',
+            severity: 'error',
+            title: 'MCP server failed at runtime',
+            message: 'An MCP server failed to start or failed during a tool call in a traced session.',
+            locations: [
+              { path: '/opt/customhome/project/.mcp.json', line: 4 },
+              { path: '/srv/alice/secret/.mcp.json', line: 6 },
+            ],
+            suggestion: 'Inspect the MCP server configuration and logs locally.',
+          }),
+        ],
+      },
+    });
+
+    const html = renderTraceHtmlReport(rawReport, {
+      lang: 'en',
+      generatedAt: null,
+      homeDirs: ['/opt/customhome'],
+      username: 'alice',
+    });
+
+    expect(html).not.toContain('/opt/customhome');
+    expect(html).not.toContain('/srv/alice');
+    expect(html).toContain('~/project/CLAUDE.md');
+    expect(html).toContain('~/project/.mcp.json:4');
+    expect(html).toContain('/srv/&lt;user&gt;/secret/.mcp.json:6');
+    expect(html).toContain(`script-src 'sha256-${REPORT_SCRIPT_CSP_HASH}'`);
+    expect((html.match(/<script/g) ?? []).length).toBe(3);
+    expect((html.match(/<script>/g) ?? []).length).toBe(1);
+
+    const dataMatch = /<script type="application\/json" id="riglint-data">([\s\S]*?)<\/script>/.exec(
+      html,
+    );
+    expect(dataMatch).not.toBeNull();
+    const embedded = JSON.parse(dataMatch![1]) as {
+      redacted: boolean;
+      findings: Array<{ title: string; locations: Array<{ path: string }> }>;
+    };
+    expect(embedded.redacted).toBe(true);
+    expect(embedded.findings[0].title).toBe('Raw title ~/title');
+    expect(embedded.findings[0].locations.map((loc) => loc.path)).toEqual([
+      '~/project/CLAUDE.md',
+      '/srv/<user>/baseline/AGENTS.md',
+    ]);
+
+    // Rendering must not mutate the caller's report.
+    expect(rawReport.redacted).toBe(false);
+    expect(rawReport.baseline.redacted).toBe(false);
+    expect(rawReport.runtime.findings[0].locations[0].path).toBe(
+      '/opt/customhome/project/.mcp.json',
+    );
   });
 });

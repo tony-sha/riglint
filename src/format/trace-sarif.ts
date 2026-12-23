@@ -10,6 +10,7 @@
 // this formatter never touches disk or Node APIs.
 
 import { getRuleI18n, resolveReportLocale } from '../i18n/index.js';
+import { getRuntimeRuleI18n } from '../i18n/runtime-rules.js';
 import { RULE_METADATA } from '../types/index.js';
 import { RULE_METADATA_RUNTIME } from '../types/runtime.js';
 import type { RigLintTraceReport, RuntimeRuleId } from '../types/runtime.js';
@@ -154,14 +155,13 @@ export function formatTraceSarifReport(report: RigLintTraceReport): string {
     const ruleIndex = sortedStaticRuleIds.length + idx;
     ruleIndexMap.set(ruleId, ruleIndex);
     const meta = RULE_METADATA_RUNTIME[ruleId];
-    // Runtime rule copy is canonical English until Track B's localized
-    // runtime-rules catalog is integrated; metadata is stable and redacted.
+    const i18n = getRuntimeRuleI18n(ruleId, locale);
     return {
       id: meta.id,
       name: meta.id.replace(/-/g, ''),
-      shortDescription: { text: meta.title },
-      fullDescription: { text: meta.shortDescription },
-      help: { text: meta.remediationSummary },
+      shortDescription: { text: i18n.title },
+      fullDescription: { text: i18n.shortDescription },
+      help: { text: i18n.suggestion },
       defaultConfiguration: { level: mapSeverity(meta.defaultSeverity) },
       properties: {
         pillar: meta.pillar,

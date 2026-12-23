@@ -12,6 +12,7 @@ import type { TraceUiLabels } from '../i18n/trace-ui.js';
 import type { RigLintTraceReport, TraceHtmlOptions } from '../types/runtime.js';
 import { escapeHtml, stripControlChars } from '../utils/escape.js';
 import { renderHtmlReport } from './html-report.js';
+import { redactTraceReport } from '../trace/redact.js';
 
 function esc(value: unknown): string {
   return escapeHtml(stripControlChars(String(value ?? '')));
@@ -324,11 +325,23 @@ export function renderTraceHtmlReport(
   report: RigLintTraceReport,
   options?: TraceHtmlOptions,
 ): string {
-  const locale = resolveReportLocale(options?.lang, report.baseline.locale ?? 'en');
+  // Direct callers may pass an unredacted report. Sanitize both the static
+  // baseline and the runtime panel before rendering, using the same redaction
+  // options as renderHtmlReport.
+  const safeReport =
+    !report.redacted || !report.baseline.redacted
+      ? redactTraceReport(report, {
+          homeDirs: options?.homeDirs,
+          username: options?.username,
+        })
+      : report;
 
-  // Build the static document. The baseline is already redacted by the entry
-  // layer; renderHtmlReport also self-redacts when report.redacted is false.
-  const staticHtml = renderHtmlReport(report.baseline, {
+  const locale = resolveReportLocale(options?.lang, safeReport.baseline.locale ?? 'en');
+
+  // Build the static document. The baseline is redacted above (or already
+  // redacted by the entry layer); renderHtmlReport keeps its own self-redaction
+  // fallback and CSP/#riglint-data embedding unchanged.
+  const staticHtml = renderHtmlReport(safeReport.baseline, {
     lang: options?.lang,
     theme: options?.theme,
     title: options?.title,
@@ -337,7 +350,7 @@ export function renderTraceHtmlReport(
     username: options?.username,
   });
 
-  const panel = renderRuntimePanel(report, locale);
+  const panel = renderRuntimePanel(safeReport, locale);
 
   const footerMarker = '    <footer class="rl-footer">';
   if (staticHtml.includes(footerMarker)) {
