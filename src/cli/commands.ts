@@ -222,21 +222,18 @@ async function runTraceCli(args: ParsedCliArgs, io: CliIo, version: string): Pro
   }
 
   // One full scan across project + global roots; the view filter is applied
-  // afterwards via filterInventory (design §4.3 / §7.2).
-  const includeProject = !args.globalOnly;
-  const includeGlobal = !args.projectOnly;
+  // afterwards via filterInventory (design §4.3 / §7.2). The baseline
+  // fingerprint always comes from the unfiltered fullInventory.
   let fullInventory: RigInventory;
   try {
-    const resolvedRoot = includeProject ? path.resolve(io.cwd, args.targetDir ?? '.') : null;
-    if (resolvedRoot !== null) {
-      if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
-        throw new Error('Target directory not found or is not a directory.');
-      }
+    const resolvedRoot = path.resolve(io.cwd, args.targetDir ?? '.');
+    if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
+      throw new Error('Target directory not found or is not a directory.');
     }
     fullInventory = scanRig({
       projectRoot: resolvedRoot,
-      includeProject,
-      includeGlobal,
+      includeProject: true,
+      includeGlobal: true,
       env: io.env,
     });
   } catch {
