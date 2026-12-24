@@ -202,7 +202,7 @@ function analyze(path = tracePath): RigLintTraceReport {
   const baseline = auditInventory(ctx.fullInventory, {
     lang: 'en',
     generatedAt: null,
-    toolVersion: '0.2.0',
+    toolVersion: '0.2.1',
   });
   return analyzeRuntimeTrace({
     traceText: readFileSync(path, 'utf8'),

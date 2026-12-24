@@ -2,6 +2,14 @@
 
 All notable changes to `riglint` are documented in this file.
 
+## [0.2.1] - 2026-12-24
+
+### Fixed
+- **RL-SKL-01: legal YAML multi-line plain scalars in frontmatter (`src/utils/frontmatter.ts`)**: Parses folded multi-line plain-scalar values (an empty key line with deeper-indented continuations, or inline text followed by continuations) by folding adjacent non-empty lines with one space and blank lines as newlines per YAML semantics, so valid folded `name`/`description` values participate in required/length/collision checks instead of being rejected; malformed continuations still fail validation.
+- **RL-CON-01: negation scope is decided by the dominated object (`src/analyze/contradictions.ts`)**: Negated specific scripts or subcommands (e.g. "do not run `bun run build`", "don't run `npm test`") no longer generalize into a blanket ban of the whole package manager or test runner. Direct bare-tool prohibitions ("never use npm", "do not use pnpm", "禁止使用 yarn") and the strong-ban verb path (avoid/ban/forbid/prohibit and inflections, including "Ban npm.") still attribute `forbid`; true contradictions and scoped-override findings are unchanged, and uncertain scope stays silent.
+- **RL-REF-02: resolve scripts from the nearest `package.json` (`src/discover/scanner.ts`, `src/types/inventory.ts`, `src/analyze/references.ts`)**: Script keys are collected per walked `package.json` and resolution starts at the referencing file's directory and walks up to the nearest confirmed manifest; when the scan is truncated and a nearer manifest cannot be confirmed, the check fails closed and reports no RL-REF-02. Legacy inventories without the per-directory map retain root-only behavior.
+- **RL-REF-01: truncation-honest dead-link detection (`src/analyze/references.ts`)**: Truncated scans no longer report dead links that depend on a complete project index; non-path tokens are filtered out, and under a complete index bare inline-code file names resolve via a basename fallback.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

@@ -772,7 +772,7 @@ function okJsonResult(payload: Record<string, unknown>): McpToolResult {
 
 export function createRiglintMcpRuntime(options?: RiglintMcpRuntimeOptions): RiglintMcpRuntime {
   const sandbox = new WriteSandbox(options?.outputDir ?? null);
-  const toolVersion = options?.toolVersion ?? '0.2.0';
+  const toolVersion = options?.toolVersion ?? '0.2.1';
   const env = options?.env ?? process.env;
   const cwd = options?.cwd ?? process.cwd();
 

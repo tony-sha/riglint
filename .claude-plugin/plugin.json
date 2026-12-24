@@ -1,7 +1,7 @@
 {
   "name": "riglint",
   "description": "Zero-dependency static auditor for AI coding agent rigs — measure Context Tax, catch Skill trigger collisions, rule contradictions, dead references, and cross-agent drift.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": {
     "name": "tony-sha",
     "url": "https://github.com/tony-sha"

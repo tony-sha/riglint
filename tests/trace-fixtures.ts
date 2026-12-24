@@ -36,7 +36,7 @@ export function makeBaseline(): RigLintReport {
   return auditInventory(getPresetInventory('clean-reference'), {
     lang: 'en',
     generatedAt: null,
-    toolVersion: '0.2.0',
+    toolVersion: '0.2.1',
   });
 }
 
@@ -259,7 +259,7 @@ export function makeTraceReport(overrides: {
   const runtime = makeRuntime(overrides.runtime);
   return {
     schemaVersion: '1.0',
-    toolVersion: '0.2.0',
+    toolVersion: '0.2.1',
     redacted: overrides.redacted ?? true,
     baseline,
     runtime,

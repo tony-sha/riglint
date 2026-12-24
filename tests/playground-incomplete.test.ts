@@ -12,7 +12,7 @@ function cleanReport() {
   return auditInventory(getPresetInventory('clean-reference'), {
     lang: 'en',
     generatedAt: null,
-    toolVersion: '0.2.0',
+    toolVersion: '0.2.1',
   });
 }
 
@@ -23,7 +23,7 @@ describe('Playground incomplete scan branch', () => {
     const report = auditInventory(inventory, {
       lang: 'en',
       generatedAt: null,
-      toolVersion: '0.2.0',
+      toolVersion: '0.2.1',
     });
     expect(report.scanMeta.scanTruncated).toBe(true);
     expect(report.score.lowerBound).toBe(true);
@@ -60,7 +60,7 @@ describe('Playground incomplete scan branch', () => {
 
     const report = auditInventory(
       markInventoryScanTruncated(getPresetInventory('clean-reference')),
-      { lang: 'en', generatedAt: null, toolVersion: '0.2.0' },
+      { lang: 'en', generatedAt: null, toolVersion: '0.2.1' },
     );
     expect(formatPlaygroundMetrics(report, 'en')).toEqual({
       scanIncomplete: true,

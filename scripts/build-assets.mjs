@@ -29,21 +29,21 @@ fs.mkdirSync(assetsDir, { recursive: true });
 const bloatedReport = redactReport(
   auditInventory(getPresetInventory('bloated-monorepo'), {
     generatedAt: null,
-    toolVersion: '0.2.0',
+    toolVersion: '0.2.1',
   }),
 );
 
 const cleanReport = redactReport(
   auditInventory(getPresetInventory('clean-reference'), {
     generatedAt: null,
-    toolVersion: '0.2.0',
+    toolVersion: '0.2.1',
   }),
 );
 
 const collidingReport = redactReport(
   auditInventory(getPresetInventory('colliding-skills'), {
     generatedAt: null,
-    toolVersion: '0.2.0',
+    toolVersion: '0.2.1',
   }),
 );
 
