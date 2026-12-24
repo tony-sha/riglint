@@ -572,7 +572,7 @@ describe('outputs, redaction and MCP integration', () => {
     expect(json).not.toContain('staticTotal');
     const terminal = formatTerminalReport(report);
     const markdown = formatMarkdownReport(report);
-    const sarif = formatSarifReport(report, { toolVersion: '0.2.0' });
+    const sarif = formatSarifReport(report, { toolVersion: '0.2.1' });
     expect(terminal).not.toContain('static ');
     expect(markdown).not.toContain('Effective MCP');
     expect(sarif).not.toContain('staticScore');
@@ -588,7 +588,7 @@ describe('outputs, redaction and MCP integration', () => {
       const r = audit(inv, [makeRecord(servers[0])], { lang });
       const terminal = formatTerminalReport(r, { verbose: true });
       const markdown = formatMarkdownReport(r);
-      const sarif = JSON.parse(formatSarifReport(r, { toolVersion: '0.2.0' })) as {
+      const sarif = JSON.parse(formatSarifReport(r, { toolVersion: '0.2.1' })) as {
         runs: Array<{ properties: Record<string, unknown> }>;
       };
       expect(terminal).toContain('13447');
